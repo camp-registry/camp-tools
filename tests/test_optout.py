@@ -196,3 +196,71 @@ def test_opt_out_sweep_matches_gitlab_keys(tmp_path):
     opt_out(tmp_path, ["mod_y"], log=lambda *a: None)
     assert load_ledger(tmp_path)["gitlab.com/gareth/moodle-mod_y-old"][
         "outcome"] == "opted-out"
+
+
+# --- shared source (camp-tools#87, camp-index#917) ---------------------------
+# A renamed repository: the old component's entry followed the redirect, so
+# it and the live listing share one source and one ledger key.
+
+def _renamed_pair(index):
+    old = _write_listing(index, "local_oldname",
+                         source="https://github.com/o/moodle-local_newname")
+    live = _write_listing(index, "local_newname")
+    save_ledger(index, {"o/moodle-local_newname": {
+        "outcome": "written", "detail": "listed as local_newname",
+        "first-seen": "2026-11-03", "last-checked": "2026-11-03"}})
+    return old, live
+
+
+def test_opt_out_refuses_shared_source(tmp_path):
+    old, live = _renamed_pair(tmp_path)
+    lines = []
+    failed = opt_out(tmp_path, ["local_oldname"], log=lines.append)
+    assert failed == ["local_oldname"]
+    assert old.exists() and live.exists()
+    assert load_ledger(tmp_path)["o/moodle-local_newname"]["outcome"] == "written"
+    assert any("local_newname" in l and "--marker-key" in l for l in lines)
+
+
+def test_opt_out_shared_source_ignores_case_and_git_suffix(tmp_path):
+    _write_listing(tmp_path, "local_oldname",
+                   source="https://github.com/O/Moodle-Local_NewName.git/")
+    _write_listing(tmp_path, "local_newname")
+    assert opt_out(tmp_path, ["local_oldname"],
+                   log=lambda *a: None) == ["local_oldname"]
+
+
+def test_opt_out_marker_key_keeps_live_record(tmp_path):
+    old, live = _renamed_pair(tmp_path)
+    failed = opt_out(tmp_path, ["local_oldname"], reason="camp-index#917",
+                     marker_key="o/moodle-local_oldname", log=lambda *a: None)
+    assert failed == []
+    assert not old.exists() and live.exists()
+    ledger = load_ledger(tmp_path)
+    assert ledger["o/moodle-local_newname"]["outcome"] == "written"
+    marker = ledger["o/moodle-local_oldname"]
+    assert marker["outcome"] == "opted-out"
+    assert marker["component"] == "local_oldname"
+    assert "camp-index#917" in marker["detail"]
+    assert "github.com/o/moodle-local_newname" in marker["detail"]
+
+
+def test_opt_out_marker_key_first_seen_from_discovered(tmp_path):
+    old, _ = _renamed_pair(tmp_path)
+    entry = yaml.safe_load(old.read_text())
+    entry["discovered"] = "2026-07-11"
+    old.write_text(yaml.safe_dump(entry))
+    opt_out(tmp_path, ["local_oldname"], marker_key="o/moodle-local_oldname",
+            log=lambda *a: None)
+    assert load_ledger(tmp_path)["o/moodle-local_oldname"]["first-seen"] == "2026-07-11"
+
+
+def test_opt_out_marker_key_needs_one_component_and_a_path(tmp_path):
+    _renamed_pair(tmp_path)
+    _write_listing(tmp_path, "block_other")
+    assert sorted(opt_out(tmp_path, ["local_oldname", "block_other"],
+                          marker_key="o/x", log=lambda *a: None)) == [
+        "block_other", "local_oldname"]
+    assert opt_out(tmp_path, ["local_oldname"], marker_key="noslash",
+                   log=lambda *a: None) == ["local_oldname"]
+    assert (tmp_path / "plugins/block/block_other.yml").exists()

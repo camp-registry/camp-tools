@@ -1865,19 +1865,40 @@ def refresh_metrics(index_dir: str | Path, components: list[str],
     return failed
 
 
+def _source_tail(source: str) -> str:
+    """Repository path of a source URL for comparing two entries' sources:
+    host kept, scheme, '.git' and trailing '/' dropped, lowercased."""
+    tail = source.strip().split("://")[-1].rstrip("/").lower()
+    return tail[:-4] if tail.endswith(".git") else tail
+
+
 def opt_out(index_dir: str | Path, components: list[str], reason: str = "",
-            log=print) -> list[str]:
+            log=print, marker_key: str | None = None) -> list[str]:
     """Remove discovered listings at maintainer request (RFC §4.4) and
     record a permanent 'opted-out' ledger entry per source repository so
     discovery never re-lists it. Only unclaimed Tier 0 listings without
     releases qualify: claimed listings are the maintainer's own file (they
     edit or delist it by PR), and released listings are never deleted at
     all (the archive keeps published history; delisting is a status
-    change). Returns the components that could NOT be removed."""
+    change). Returns the components that could NOT be removed.
+
+    A listing whose source another listed entry shares is refused unless
+    `marker_key` (a ledger key, OWNER/NAME) is given (camp-tools#87): the
+    marker would otherwise replace the shared repository's ledger record
+    and stop discovery re-evaluating the repository the other listing
+    comes from. The usual case is a repository rename the old entry
+    followed; pass the old repository path. `marker_key` takes exactly one
+    component."""
     index = Path(index_dir)
     today = datetime.date.today().isoformat()
     ledger = load_ledger(index)
     failed: list[str] = []
+    if marker_key is not None:
+        marker_key = marker_key.strip().strip("/")
+        if len(components) != 1 or "/" not in marker_key:
+            log("  ! --marker-key takes exactly one component and an "
+                "OWNER/NAME repository path")
+            return list(components)
 
     for component in components:
         path = (index / "plugins" / component.partition("_")[0]
@@ -1904,6 +1925,23 @@ def opt_out(index_dir: str | Path, components: list[str], reason: str = "",
             log(f"  ! {component}: unparseable source {source!r}")
             failed.append(component)
             continue
+        sharers = []
+        for other in sorted((index / "plugins").glob("*/*.yml")):
+            if other == path:
+                continue
+            with open(other) as f:
+                other_entry = yaml.safe_load(f) or {}
+            if (other_entry.get("source")
+                    and _source_tail(other_entry["source"]) == _source_tail(source)):
+                sharers.append(other_entry.get("component", other.stem))
+        if sharers and marker_key is None:
+            log(f"  ! {component}: source {source} is also the source of "
+                f"{', '.join(sharers)}; an opted-out marker there would stop "
+                f"discovery re-evaluating that listing's repository. If the "
+                f"repository was renamed, re-run with --marker-key "
+                f"OWNER/OLDNAME (camp-tools#87)")
+            failed.append(component)
+            continue
         # Ledger keys carry the platform's original casing and lookups are
         # exact, so a lowercased key would never match the scanner's and
         # the opt-out would silently fail to stick. Parse the path
@@ -1912,18 +1950,22 @@ def opt_out(index_dir: str | Path, components: list[str], reason: str = "",
         tail = source.strip().split("://")[-1].rstrip("/")
         if tail.lower().endswith(".git"):
             tail = tail[:-4]
-        repo_key = tail.partition("/")[2]
+        repo_key = marker_key or tail.partition("/")[2]
         repo_key = next((k for k in ledger if k.lower() == repo_key.lower()),
                         repo_key)
         previous = ledger.get(repo_key, {})
         detail = "listing removed at maintainer request"
         if reason:
             detail += f" ({reason})"
+        if marker_key:
+            detail += f"; the listing's source was {source}"
         ledger[repo_key] = {
             "outcome": "opted-out",
             "detail": detail,
             "component": component,
-            "first-seen": previous.get("first-seen", today),
+            "first-seen": previous.get("first-seen")
+                          or (str(entry["discovered"]) if marker_key
+                              and entry.get("discovered") else today),
             "last-checked": today,
         }
         path.unlink()

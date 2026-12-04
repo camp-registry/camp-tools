@@ -1001,7 +1001,8 @@ def _cmd_migrate_metrics(args: argparse.Namespace) -> int:
 
 def _cmd_opt_out(args: argparse.Namespace) -> int:
     from .scan import opt_out
-    failed = opt_out(args.index_dir, args.components, reason=args.reason)
+    failed = opt_out(args.index_dir, args.components, reason=args.reason,
+                     marker_key=args.marker_key)
     done = len(args.components) - len(failed)
     print(f"{done} listing(s) removed and opted out"
           + (f"; {len(failed)} refused: {', '.join(failed)}" if failed else ""))
@@ -1591,6 +1592,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="frankenstyle component names to remove")
     p.add_argument("--reason", default="",
                    help="recorded in the ledger detail, e.g. 'camp-index#42'")
+    p.add_argument("--marker-key", default=None, metavar="OWNER/NAME",
+                   help="ledger key for the opted-out marker when another "
+                        "listed entry shares the source (a renamed "
+                        "repository: pass the old path); one component only "
+                        "(camp-tools#87)")
     p.set_defaults(func=_cmd_opt_out)
 
     p = sub.add_parser("ledger-prune",
