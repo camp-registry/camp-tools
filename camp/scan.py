@@ -1189,6 +1189,68 @@ def _fetch_metrics(source: str, token: str | None, checked: str,
     return "unsupported", None, None
 
 
+def _maintainer_for_source(source: str) -> dict | None:
+    """The maintainer discovery records for a source (`_entry_for`): the
+    GitHub owner, or the gitlab.com namespace path. None for hosts the
+    schema has no handle for (Bitbucket, self-hosted GitLab)."""
+    parsed = urllib.parse.urlparse(source)
+    path = parsed.path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    if "/" not in path:
+        return None
+    if parsed.netloc == "github.com":
+        return {"github": path.split("/", 1)[0]}
+    if parsed.netloc == "gitlab.com":
+        return {"gitlab": path.rsplit("/", 1)[0]}
+    return None
+
+
+def _sync_tier0_maintainer(entry: dict, log=print) -> bool:
+    """After a tier 0 entry's `source` moved, point `maintainers` at the
+    new owner, as discovery would have (camp-tools#85). A list that
+    already names the owner is left alone, as are claimed entries (their
+    maintainers are the maintainer's own) and hosts without a schema
+    handle. Returns True when it changed the entry."""
+    if entry.get("tier", 0) != 0:
+        return False
+    new = _maintainer_for_source(entry.get("source", ""))
+    if not new:
+        return False
+    (key, owner), = new.items()
+    have = {str(m.get(key, "")).lower() for m in entry.get("maintainers") or []}
+    if owner.lower() in have:
+        return False
+    old = ", ".join(str(m.get("github") or m.get("gitlab") or m.get("name") or "?")
+                    for m in entry.get("maintainers") or [])
+    entry["maintainers"] = [new]
+    log(f"  {entry.get('component', '?')}: maintainers {old or '-'} -> {owner}")
+    return True
+
+
+def _fetch_description(source: str, token: str | None) -> str | None:
+    """The source repository's own description (GitHub or gitlab.com),
+    '' when it has none, None when the fetch failed or the host is not
+    supported."""
+    parsed = urllib.parse.urlparse(source)
+    path = parsed.path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    if parsed.netloc == "github.com":
+        status, body, _ = _request(f"https://api.github.com/repos/{path}", token)
+    elif parsed.netloc == "gitlab.com":
+        status, body, _ = _request("https://gitlab.com/api/v4/projects/"
+                                   + urllib.parse.quote(path, safe=""), None)
+    else:
+        return None
+    if status != 200:
+        return None
+    try:
+        return (json.loads(body).get("description") or "").strip()
+    except ValueError:
+        return None
+
+
 def _fetch_repo_id(source: str, token: str | None, log=print) -> tuple[str, int | None]:
     """Fetch the source platform's permanent numeric repository id
     (GitHub repository id / GitLab project id). Returns ('ok', id),
@@ -1295,18 +1357,31 @@ _BADGE_LINE = re.compile(r"^\[?!\[")          # image or linked-image (badge) li
 _MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")  # [text](url) -> text
 
 
-def _summary_from_readme(text: str) -> str | None:
+_META_LINE = re.compile(r"^[A-Za-z][\w.-]*(?: [\w.-]+){0,2}:\s")  # "Name: ...", "Plugin version: ..."
+_COPYRIGHT_LINE = re.compile(r"^(copyright\b|\(c\)|©)", re.I)
+
+
+def _summary_from_readme(text: str, names: tuple[str, ...] = ()) -> str | None:
     """Best-effort one-line summary from a README: the first prose line,
-    skipping the title, badges, images, raw HTML, rules, quotes and tables.
-    Heuristic and plain-text only (markdown emphasis/links stripped)."""
+    skipping the title (ATX or setext), badges, images, raw HTML, rules,
+    quotes, tables, `Key: value` metadata, copyright lines and lines that
+    are only the repository or component name (`names`; compared with
+    '-', '_' and spaces ignored). Heuristic and plain-text only (markdown
+    emphasis/links stripped). camp-tools#86."""
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    squash = lambda s: re.sub(r"[-_\s]+", "", s).lower()  # noqa: E731
+    skip_names = {squash(n) for n in names if n}
+    lines = text.splitlines()
     in_fence = False
-    for raw in text.splitlines():
+    for i, raw in enumerate(lines):
         line = raw.strip()
         if line.startswith(("```", "~~~")):
             in_fence = not in_fence
             continue
         if in_fence or not line:
+            continue
+        nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if nxt and set(nxt) <= set("=-") and len(nxt) >= 2:  # setext heading
             continue
         if line[0] in "#>|":                       # heading, quote, table row
             continue
@@ -1316,13 +1391,29 @@ def _summary_from_readme(text: str) -> str | None:
             continue
         line = _MD_LINK.sub(r"\1", line)           # unwrap links to their text
         line = re.sub(r"^[-*+]\s+", "", line)       # drop a leading list marker
+        if _META_LINE.match(line) or _COPYRIGHT_LINE.match(line):
+            continue
+        if squash(re.sub(r"[*`]+", "", line)) in skip_names:  # bare repo/component name
+            continue
+        if len(re.sub(r"[*_`]+", "", line).strip()) < 12:
+            continue
+        # A hard-wrapped paragraph continues on the following plain lines;
+        # join them so the summary does not stop mid-sentence.
+        for cont in lines[i + 1:]:
+            cont = cont.strip()
+            if not cont or cont[0] in "#>|<-*+=`" or re.match(r"\d+\.\s", cont):
+                break
+            line = line + " " + _MD_LINK.sub(r"\1", cont)
         line = re.sub(r"[*_`]+", "", line).strip()  # strip emphasis / code ticks
-        if len(line) >= 12:
-            return line[:300]
+        if len(line) > 300:                         # end on a sentence when it can
+            cut = line[:300].rfind(". ")
+            line = line[:cut + 1] if cut >= 40 else line[:300]
+        return line
     return None
 
 
-def _fetch_readme_summary(source: str, token: str | None, log) -> str | None:
+def _fetch_readme_summary(source: str, token: str | None, log,
+                          component: str = "") -> str | None:
     """Fetch a repo's README and derive a one-line summary. GitHub-only for now
     (GitLab has no comparable single-call raw-README endpoint by path)."""
     parsed = urllib.parse.urlparse(source)
@@ -1346,7 +1437,7 @@ def _fetch_readme_summary(source: str, token: str | None, log) -> str | None:
         text = base64.b64decode(content).decode(errors="replace")
     except (ValueError, TypeError):
         return None
-    return _summary_from_readme(text)
+    return _summary_from_readme(text, (path.rsplit("/", 1)[-1], component))
 
 
 def _fetch_version_php_text(source: str, token: str | None) -> str | None:
@@ -1456,6 +1547,7 @@ def enrich(index_dir: str | Path, token: str | None = None, limit: int | None = 
                     log(f"  renamed: {entry['source']} -> {canonical} "
                         "(tier 0, source updated)")
                     entry["source"] = canonical
+                    _sync_tier0_maintainer(entry, log)
                     stats["renamed"] += 1
                 else:
                     log(f"  RENAMED (tier {entry.get('tier')}): "
@@ -1485,7 +1577,8 @@ def enrich(index_dir: str | Path, token: str | None = None, limit: int | None = 
         if (readme and entry.get("tier", 0) == 0
                 and "github.com" in entry.get("source", "")
                 and (force or not (entry.get("summary") or "").strip())):
-            summary = _fetch_readme_summary(entry["source"], token, log)
+            summary = _fetch_readme_summary(entry["source"], token, log,
+                                            entry.get("component", ""))
             if summary:
                 entry["summary"] = summary
                 stats["summary"] += 1
@@ -1819,7 +1912,10 @@ def refresh_metrics(index_dir: str | Path, components: list[str],
     wears the previous repository's activity data and health phrase, up to
     two weeks for the seeding cohort (camp-tools#9). Rename handling
     matches enrich: tier 0 sources auto-canonicalize, claimed entries get
-    metrics.renamed-to flagged. Returns the components that failed."""
+    metrics.renamed-to flagged. A tier 0 entry whose source is now owned
+    by someone else also gets the new owner as maintainer and the new
+    repository's summary (camp-tools#85). Returns the components that
+    failed."""
     token = token or os.environ.get("GITHUB_TOKEN")
     today = datetime.date.today().isoformat()
     failed: list[str] = []
@@ -1848,6 +1944,21 @@ def refresh_metrics(index_dir: str | Path, components: list[str],
                 entry["source"] = canonical
             else:
                 entry["metrics"]["renamed-to"] = canonical
+        # A tier 0 source now owned by someone else (a hand repoint, or a
+        # transfer followed just above) gets the owner as maintainer and
+        # the new repository's own description as summary, as discovery
+        # would have recorded them (camp-tools#85). With no description,
+        # the README fallback; failing that the old summary stays.
+        if _sync_tier0_maintainer(entry, log):
+            desc = _fetch_description(entry["source"], token)
+            summary = desc[:300] if desc else (
+                _fetch_readme_summary(entry["source"], token, log, component)
+                if desc == "" else None)
+            if summary and summary != entry.get("summary"):
+                entry["summary"] = summary
+                log(f"  {component}: summary from {entry['source']}")
+            elif not summary:
+                log(f"  {component}: summary kept (new source gave none)")
         # Keep the OIDC identity anchor current in the same pass: a
         # repoint that changes `source` must change `source-repo-id`
         # with it, or the publish service refuses the new repo's tokens

@@ -1316,3 +1316,175 @@ def test_scan_gitlab_projects_alone_run_no_sweep(tmp_path, monkeypatch):
     results = scan_mod.scan_gitlab(tmp_path, projects=["gone/project"],
                                    dry_run=True, log=lambda *a: None)
     assert results == []
+
+
+# --- camp-tools#85: a tier 0 source change re-derives maintainers/summary ---
+
+def test_maintainer_for_source():
+    import camp.scan as scan
+    assert scan._maintainer_for_source("https://github.com/wiris/moodle-tiny_wiris") == {"github": "wiris"}
+    assert scan._maintainer_for_source("https://gitlab.com/grp/sub/moodle-local_x.git") == {"gitlab": "grp/sub"}
+    assert scan._maintainer_for_source("https://bitbucket.org/uonmoodle/moodle-local_fullscreen") is None
+    assert scan._maintainer_for_source("https://git.example.org/a/b") is None
+
+
+def test_sync_tier0_maintainer_rules():
+    import camp.scan as scan
+    quiet = lambda *a: None  # noqa: E731
+    moved = {"component": "tiny_wiris", "tier": 0,
+             "source": "https://github.com/wiris/moodle-tiny_wiris",
+             "maintainers": [{"github": "udir-moodle"}]}
+    assert scan._sync_tier0_maintainer(moved, quiet)
+    assert moved["maintainers"] == [{"github": "wiris"}]
+    same = {"tier": 0, "source": "https://github.com/Wiris/x",
+            "maintainers": [{"github": "wiris", "name": "W"}]}
+    assert not scan._sync_tier0_maintainer(same, quiet)       # case-insensitive, kept
+    claimed = {"tier": 1, "source": "https://github.com/wiris/x",
+               "maintainers": [{"github": "someone"}]}
+    assert not scan._sync_tier0_maintainer(claimed, quiet)
+    bitbucket = {"tier": 0, "source": "https://bitbucket.org/o/x",
+                 "maintainers": [{"github": "old"}]}
+    assert not scan._sync_tier0_maintainer(bitbucket, quiet)
+
+
+def test_enrich_rename_moves_tier0_maintainer(tmp_path, monkeypatch):
+    """A transfer the enrich loop follows also moves the maintainer."""
+    import json as _json
+
+    import yaml as _yaml
+
+    import camp.scan as scan_mod
+
+    d = tmp_path / "index" / "plugins" / "mod"
+    d.mkdir(parents=True)
+    (d / "mod_zero.yml").write_text(_yaml.safe_dump({
+        "component": "mod_zero", "source": "https://github.com/olduser/mod_zero",
+        "maintainers": [{"github": "olduser"}], "tier": 0, "status": "active",
+        "releases": [], "license": "GPL-3.0", "summary": "Same repo"}, sort_keys=False))
+
+    def fake_request(url, token, log=print, **kwargs):
+        if "releases/latest" in url:
+            return 404, b"{}", {}
+        return 200, _json.dumps({
+            "full_name": "neworg/mod_zero", "pushed_at": "2026-07-01T00:00:00Z",
+            "stargazers_count": 1, "forks_count": 0, "open_issues_count": 0,
+            "archived": False}).encode(), {}
+
+    monkeypatch.setattr(scan_mod, "_request", fake_request)
+    scan_mod.enrich(tmp_path / "index", token="x", readme=False, log=lambda *a: None)
+    got = _yaml.safe_load((d / "mod_zero.yml").read_text())
+    assert got["source"] == "https://github.com/neworg/mod_zero"
+    assert got["maintainers"] == [{"github": "neworg"}]
+    assert got["summary"] == "Same repo"   # a transfer keeps its description
+
+
+def _repoint_index(tmp_path, summary="This repository is a Composer/Packagist mirror"):
+    import yaml as _yaml
+    d = tmp_path / "index" / "plugins" / "tiny"
+    d.mkdir(parents=True)
+    (d / "tiny_wiris.yml").write_text(_yaml.safe_dump({
+        "component": "tiny_wiris", "source": "https://github.com/wiris/moodle-tiny_wiris",
+        "maintainers": [{"github": "udir-moodle"}], "tier": 0, "status": "active",
+        "releases": [], "license": "GPL-3.0", "summary": summary}, sort_keys=False))
+    return d / "tiny_wiris.yml"
+
+
+def _repo_api(description, readme=None):
+    import base64
+    import json as _json
+
+    def fake_request(url, token, log=print, **kwargs):
+        if "releases/latest" in url:
+            return 404, b"{}", {}
+        if url.endswith("/readme"):
+            if readme is None:
+                return 404, b"{}", {}
+            return 200, _json.dumps({"content": base64.b64encode(readme.encode()).decode()}).encode(), {}
+        return 200, _json.dumps({
+            "full_name": "wiris/moodle-tiny_wiris", "description": description,
+            "pushed_at": "2026-07-01T00:00:00Z", "stargazers_count": 1,
+            "forks_count": 0, "open_issues_count": 0, "archived": False}).encode(), {}
+    return fake_request
+
+
+def test_refresh_metrics_after_hand_repoint_rederives_maintainer_and_summary(tmp_path, monkeypatch):
+    import yaml as _yaml
+
+    import camp.scan as scan_mod
+    path = _repoint_index(tmp_path)
+    monkeypatch.setattr(scan_mod, "_request", _repo_api("MathType for TinyMCE in Moodle"))
+    assert scan_mod.refresh_metrics(tmp_path / "index", ["tiny_wiris"], token="x",
+                                    log=lambda *a: None) == []
+    got = _yaml.safe_load(path.read_text())
+    assert got["maintainers"] == [{"github": "wiris"}]
+    assert got["summary"] == "MathType for TinyMCE in Moodle"
+
+
+def test_refresh_metrics_repoint_without_description_uses_readme(tmp_path, monkeypatch):
+    import yaml as _yaml
+
+    import camp.scan as scan_mod
+    path = _repoint_index(tmp_path)
+    readme = "moodle-tiny_wiris\n=================\n\nMathType editor plugin for TinyMCE in Moodle.\n"
+    monkeypatch.setattr(scan_mod, "_request", _repo_api(None, readme))
+    scan_mod.refresh_metrics(tmp_path / "index", ["tiny_wiris"], token="x", log=lambda *a: None)
+    assert _yaml.safe_load(path.read_text())["summary"] == "MathType editor plugin for TinyMCE in Moodle."
+
+
+def test_refresh_metrics_repoint_keeps_summary_when_source_gives_none(tmp_path, monkeypatch):
+    import yaml as _yaml
+
+    import camp.scan as scan_mod
+    path = _repoint_index(tmp_path, summary="Old but true")
+    monkeypatch.setattr(scan_mod, "_request", _repo_api("", None))
+    scan_mod.refresh_metrics(tmp_path / "index", ["tiny_wiris"], token="x", log=lambda *a: None)
+    got = _yaml.safe_load(path.read_text())
+    assert got["maintainers"] == [{"github": "wiris"}]
+    assert got["summary"] == "Old but true"
+
+
+def test_refresh_metrics_leaves_summary_when_owner_unchanged(tmp_path, monkeypatch):
+    """Routine refreshes of a correct tier 0 entry do not churn its summary."""
+    import yaml as _yaml
+
+    import camp.scan as scan_mod
+    path = _repoint_index(tmp_path, summary="Curated")
+    data = _yaml.safe_load(path.read_text())
+    data["maintainers"] = [{"github": "wiris"}]
+    path.write_text(_yaml.safe_dump(data, sort_keys=False))
+    monkeypatch.setattr(scan_mod, "_request", _repo_api("Different description"))
+    scan_mod.refresh_metrics(tmp_path / "index", ["tiny_wiris"], token="x", log=lambda *a: None)
+    assert _yaml.safe_load(path.read_text())["summary"] == "Curated"
+
+
+# --- camp-tools#86: README fallback skips titles, slugs, metadata, copyright ---
+
+def test_summary_from_readme_skips_non_prose_lines():
+    from camp.scan import _summary_from_readme as s
+    prose = "Moodle block which inserts a Listen button on pages."
+    # setext title (block_readspeaker_embhl)
+    assert s(f"block_readspeaker_embhl\n=======================\n\n{prose}\n") == prose
+    # setext section heading (block_course_overview_plus)
+    assert s(f"Installation\n------------\n\n{prose}\n") == prose
+    # Key: value metadata (block_fn_marking)
+    assert s(f"Name: NED - Marking Manager\nVersion: 3.1\n\n{prose}\n") == prose
+    # bare repository / component name (block_mhaairs)
+    assert s(f"moodle-block_mhaairs\n\n{prose}\n",
+             ("moodle-block_mhaairs", "block_mhaairs")) == prose
+    # copyright line (block_my_grades)
+    assert s(f"Copyright (C) 2026 Brickfield Education Labs\n\n{prose}\n") == prose
+    # ordinary prose with a colon later in the line is kept
+    keep = "This plugin adds a block that lists grades: one row per course."
+    assert s(keep) == keep
+    assert s("Only a title\n============\n") is None
+
+
+def test_summary_from_readme_joins_a_wrapped_paragraph():
+    from camp.scan import _summary_from_readme as s
+    text = ("The My Grades block gives a student a single, at-a-glance list of their overall\n"
+            "grade in every course they are enrolled in.\n\n- a list item\n")
+    assert s(text) == ("The My Grades block gives a student a single, at-a-glance list of "
+                       "their overall grade in every course they are enrolled in.")
+    long = "First sentence of a long paragraph that keeps going for a while. " * 8
+    out = s(long)
+    assert len(out) <= 300 and out.endswith(".")
