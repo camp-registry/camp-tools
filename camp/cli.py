@@ -518,9 +518,20 @@ def _cmd_scaffold(args: argparse.Namespace) -> int:
                              check_only=args.check)
     for item in fine:
         print(f"ok   {item}")
+    if not args.check:
+        for item in actions:
+            print(f"wrote  {item}")
+        return 0
+    # Only the listing manifest is required. .gitattributes export-ignore
+    # rules are the author's choice, so a missing one is advice, not a
+    # failure (camp-tools#88).
+    required = [a for a in actions if "listing.yml" in a]
+    for item in required:
+        print(f"MISSING  {item}")
     for item in actions:
-        print(f"{'MISSING' if args.check else 'wrote'}  {item}")
-    if args.check and actions:
+        if item not in required:
+            print(f"advice   {item} (optional: keeps dev files out of the release ZIP)")
+    if required:
         print("run `camp scaffold` (without --check) to create these, then review and commit")
         return 1
     return 0

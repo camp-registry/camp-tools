@@ -88,6 +88,24 @@ def test_scaffold_creates_valid_listing(tmp_path):
     assert actions == [] and len(fine) == 2
 
 
+def test_scaffold_check_requires_only_the_listing(tmp_path, capsys):
+    # A missing .gitattributes is advice, not a release failure (camp-tools#88).
+    from camp.cli import main
+    (tmp_path / "version.php").write_text("<?php\n$plugin->component = 'block_demo';\n")
+
+    assert main(["scaffold", str(tmp_path), "--check"]) == 1
+    out = capsys.readouterr().out
+    assert "MISSING  " in out and "listing.yml" in out
+    assert "advice   " in out and ".gitattributes" in out
+
+    (tmp_path / ".camp").mkdir()
+    (tmp_path / ".camp" / "listing.yml").write_text("name: Demo\n")
+    assert main(["scaffold", str(tmp_path), "--check"]) == 0
+    out = capsys.readouterr().out
+    assert "MISSING" not in out and "advice   " in out
+    assert not (tmp_path / ".gitattributes").exists()
+
+
 def test_labels_core_patch_language(tmp_path):
     _plugin(tmp_path, {"lang/en/tool_x.php": (
         "<?php\n$string['patchmissing'] = 'Required Multi-tenancy patch is missing or version is invalid';\n")})
