@@ -2490,12 +2490,12 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
         removal_url = (f"{INDEX_REPO_URL}/issues/new?template=removal-request.yml"
                        f"&title=Removal%20request%3A%20{component}")
         banners += f"""
-  <div class="banner"><b>Discovered listing.</b> Found by scanning public
-  sources; nothing is hosted here — installation happens from the
+  <div class="banner"><b>Unclaimed listing.</b> The author has not claimed
+  this entry, and nothing is hosted here; installation happens from the
   author’s own repository. Are you the maintainer?
   <a href="{escape(claim_url)}">Claim this plugin</a> to publish verified
   releases (<a href="{escape(edit_url)}">edit your entry directly</a>), or
-  <a href="{escape(removal_url)}">request removal</a> — no questions asked.</div>"""
+  <a href="{escape(removal_url)}">request removal</a>, no questions asked.</div>"""
     if tier >= 2 and latest and upstream.get("tag"):
         from .advisory import _version_key
         if _version_key(upstream["tag"]) > _version_key(latest["tag"]):
