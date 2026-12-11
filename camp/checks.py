@@ -43,7 +43,7 @@ from .verify import _clone
 # rebuilds and vice versa. Each per-version summary records the versions
 # it was computed with under "facets"; summaries from before #79 carry
 # only the document-level "checker" and are mapped by _facets_of.
-CODE_VERSION = 5   # lint + phpcs. 5: skip thirdpartylibs.xml locations (#78)
+CODE_VERSION = 6   # lint + phpcs. 5: skip thirdpartylibs.xml locations (#78). 6: subplugin manifests too (#89)
 AMD_VERSION = 4    # AMD file-set, staleness, rebuild-and-diff. 4: grunt rig (#4)
 FACETS = {"code": CODE_VERSION, "amd": AMD_VERSION}
 CHECKER_VERSION = CODE_VERSION   # document-level field, kept for readers
@@ -144,25 +144,37 @@ def load(checks_dir: str | Path | None, component: str) -> dict | None:
 
 
 def thirdparty_locations(root: Path) -> list[str]:
-    """Locations declared in the plugin's thirdpartylibs.xml, normalised
-    (no leading ./ or trailing /), relative to the plugin root. Moodle's
-    own tooling and moodle-plugin-ci skip these for code checks: a bundled
-    library is not the author's code. Missing or unreadable
-    manifest: nothing is skipped."""
-    manifest = root / "thirdpartylibs.xml"
-    if not manifest.is_file():
-        return []
-    try:
-        tree = ElementTree.parse(manifest)
-    except ElementTree.ParseError:
-        return []
-    found = []
-    for library in tree.getroot().iter("library"):
-        raw = (library.findtext("location") or "").strip()
-        location = posixpath.normpath(raw.strip("/")) if raw else ""
-        if location in ("", ".") or location.startswith("../"):
+    """Locations declared in the plugin's thirdpartylibs.xml files,
+    normalised (no leading ./ or trailing /), relative to the plugin root.
+    Moodle's own tooling and moodle-plugin-ci skip these for code checks:
+    a bundled library is not the author's code. A subplugin shipped inside
+    the plugin (plugin/centrifugo/ in tool_realtime) is a plugin in its
+    own right and declares its libraries in its own manifest, relative to
+    its own folder, so every manifest in the tree counts (camp-tools#89).
+    A location that climbs out of its manifest's folder is ignored.
+    Missing or unreadable manifest: nothing is skipped for it."""
+    manifests = sorted(
+        (m for m in root.rglob("thirdpartylibs.xml")
+         if m.is_file() and ".git" not in m.relative_to(root).parts),
+        key=lambda m: (len(m.relative_to(root).parts), m.as_posix()))
+    found: list[str] = []
+    for manifest in manifests:
+        base = manifest.parent.relative_to(root).as_posix()
+        if base != "." and _is_thirdparty(manifest, root, found):
+            continue  # a manifest inside an already-bundled library
+        try:
+            tree = ElementTree.parse(manifest)
+        except ElementTree.ParseError:
             continue
-        found.append(location)
+        for library in tree.getroot().iter("library"):
+            raw = (library.findtext("location") or "").strip()
+            location = posixpath.normpath(raw.strip("/")) if raw else ""
+            if location in ("", ".") or location.startswith("../"):
+                continue
+            if base != ".":
+                location = posixpath.join(base, location)
+            if location not in found:
+                found.append(location)
     return found
 
 

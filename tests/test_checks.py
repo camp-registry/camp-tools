@@ -40,6 +40,25 @@ def test_missing_or_broken_manifest_skips_nothing(tmp_path):
     assert thirdparty_locations(root) == []
 
 
+def test_subplugin_manifests_count_relative_to_their_folder(tmp_path):
+    # tool_realtime: plugin/centrifugo/ is a subplugin with its own manifest.
+    root = _plugin(tmp_path, """<libraries>
+  <library><location>amd/src/top.js</location></library></libraries>""")
+    sub = root / "plugin" / "centrifugo"
+    sub.mkdir(parents=True)
+    (sub / "thirdpartylibs.xml").write_text("""<libraries>
+  <library><location>vendor/centrifugal/phpcent</location></library>
+  <library><location>../../lib.php</location></library></libraries>""")
+    # A manifest inside a bundled library adds nothing of its own.
+    inner = sub / "vendor" / "centrifugal" / "phpcent" / "x"
+    inner.mkdir(parents=True)
+    (inner / "thirdpartylibs.xml").write_text(
+        "<libraries><library><location>y</location></library></libraries>")
+    locs = thirdparty_locations(root)
+    assert locs == ["amd/src/top.js", "plugin/centrifugo/vendor/centrifugal/phpcent"]
+    assert _is_thirdparty(sub / "vendor/centrifugal/phpcent/src/Client.php", root, locs)
+    assert not _is_thirdparty(root / "lib.php", root, locs)
+
 # ---- facets and the budgeted refresh (camp-tools#79) -----------------------
 
 def test_legacy_summaries_map_checker_to_facets():
