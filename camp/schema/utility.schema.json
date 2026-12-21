@@ -121,6 +121,7 @@
         "updated": {"type": "string"},
         "archived": {"type": "boolean"},
         "checked": {"type": "string"},
+        "renamed-to": {"description": "Canonical URL the source now redirects to, flagged by `camp enrich` for claimed utilities instead of rewriting `source`.", "type": "string", "pattern": "^https://"},
         "latest-release": {
           "type": "object",
           "additionalProperties": false,

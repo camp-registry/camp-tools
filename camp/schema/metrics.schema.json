@@ -39,6 +39,11 @@
         "moodle-plugin-ci"
       ]
     },
+    "renamed-to": {
+      "description": "The canonical URL the source platform now redirects the entry's `source` to, recorded by `camp enrich` and `camp refresh-metrics` for tier 1+ entries, whose `source` belongs to the maintainer and is never rewritten by the registry. A flag for the maintainer or registry to update `source`; cleared when the next fetch finds no redirect.",
+      "type": "string",
+      "pattern": "^https://"
+    },
     "checked": {
       "description": "Date these metrics were last fetched from the source platform.",
       "type": "string",

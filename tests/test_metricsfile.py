@@ -88,3 +88,21 @@ def test_validate_routes_sidecars_and_flags_orphans(tmp_path):
     assert any("metrics sidecar" in p for p in validate_entry(path))
     orphan = metricsfile.write(index, "mod_other", {"checked": "2026-10-01"})
     assert any(p.startswith("orphan") for p in validate_metrics(orphan))
+
+
+def test_renamed_to_flag_validates(tmp_path):
+    # enrich flags a tier 1+ rename in the sidecar instead of rewriting
+    # source; the sidecar schema must accept what enrich writes, or every
+    # release of a renamed claimed repo fails `camp release` (camp-tools#91).
+    from camp.validate import validate_entry, validate_metrics
+    index, path, entry = _index(tmp_path)
+    metricsfile.migrate(index, log=lambda *a: None)
+    side = metricsfile.path_for(index, "mod_x")
+    data = metricsfile.load(index, entry)
+    data["renamed-to"] = "https://github.com/u/moodle-mod_x"
+    metricsfile.write(index, "mod_x", data)
+    assert validate_metrics(side) == []
+    assert validate_entry(path) == []
+    data["renamed-to"] = "github.com/u/moodle-mod_x"
+    metricsfile.write(index, "mod_x", data)
+    assert any("renamed-to" in p for p in validate_metrics(side))

@@ -104,6 +104,8 @@ def test_curated_rename_updates_source_claimed_flags(tmp_path, monkeypatch):
     entry = _read(tmp_path / "second")
     assert entry["source"] == "https://github.com/tmuras/moosh"
     assert entry["metrics"]["renamed-to"] == "https://github.com/new/home"
+    from camp.validate import validate_utility
+    assert validate_utility(tmp_path / "second" / "utilities" / "moosh.yml") == []
 
 
 def test_enrich_hook_covers_utilities(tmp_path, monkeypatch):
