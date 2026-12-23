@@ -2844,8 +2844,10 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
         gallery = f'<div class="shots"><div class="shot-grid{single}">{tiles}</div></div>'
 
     # The summary shows once, under the title. About renders only when the
-    # maintainer published a real description; otherwise a one-line
-    # attribution note under the summary says where the text came from.
+    # maintainer published a real description. A plugin without a listing
+    # manifest gets a one-line attribution note under the summary that says
+    # where the text came from. One with a manifest and no description gets
+    # neither: its summary is the maintainer's own (camp-tools#101).
     description = listing.get("description") or ""
     source_link = f'<a href="{escape(entry["source"])}">source repository</a>'
     about = ""
@@ -2853,6 +2855,8 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
     if description:
         about = (f'<h2 class="sect">About</h2>'
                  f'<div class="prose">{_render_description(description)}</div>')
+    elif listing:
+        pass
     elif summary:
         attrib = (f'<div class="attrib">Summary from the source repository’s '
                   f'description — the maintainer has not published a listing '
@@ -2918,14 +2922,16 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
         # The attribution is a fact about the source of the row: a
         # host-reported tag is unverified; a tag the registry rebuilt and
         # archived from its own release record is not (camp-tools#74).
-        attrib = ("verified and archived by the registry · newer than the "
-                  "source platform's last reported tag"
-                  if upstream_kind == "record" else
-                  "reported by the source platform · not verified or archived by the registry")
+        # Its own name: `attrib` is the note under the summary, printed
+        # further down (camp-tools#101).
+        row_attrib = ("verified and archived by the registry · newer than the "
+                      "source platform's last reported tag"
+                      if upstream_kind == "record" else
+                      "reported by the source platform · not verified or archived by the registry")
         upstream_row = (f'<div class="kvrow"><span class="fk">{label}</span>'
                         f'<span class="fv"><a class="mono" href="{escape(url)}">'
                         f'{escape(str(upstream["tag"]))}</a>{when}'
-                        f'<div class="attrib" style="margin-top:6px">{attrib}'
+                        f'<div class="attrib" style="margin-top:6px">{row_attrib}'
                         '</div></span></div>')
     if metrics.get("ci"):
         # an observed fact about the repo's own CI, not a registry claim

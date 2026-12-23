@@ -234,6 +234,50 @@ def test_upstream_release_and_drift_shown(index_dir, entry_path, tmp_path):
     assert "not verified or archived by the registry" in html
 
 
+UPSTREAM_ATTRIB = "reported by the source platform · not verified or archived by the registry"
+
+
+def _with_upstream_release(entry_path):
+    _mutate(entry_path, lambda e: e.update(metrics={
+        "updated": "2026-07-01T00:00:00Z", "stars": 3, "forks": 1,
+        "open-issues": 0, "archived": False, "checked": "2026-07-15",
+        "latest-release": {"tag": "v9.9.9", "date": "2026-07-10T00:00:00Z"},
+    }))
+
+
+def test_upstream_attribution_stays_inside_its_row(index_dir, entry_path, tmp_path):
+    """camp-tools#101: the row's attribution was also printed under the
+    summary, where it took the place of the note about the summary."""
+    from camp.site import generate as site_generate
+    _with_upstream_release(entry_path)
+    out = tmp_path / "site"
+    site_generate(index_dir, "https://repo.test", out)
+    html = (out / "plugin" / "mod_example.html").read_text()
+    assert html.count(UPSTREAM_ATTRIB) == 1
+    assert f'<div class="attrib" style="margin-top:6px">{UPSTREAM_ATTRIB}</div>' in html
+    # no listing manifest here, so the note under the summary is still owed
+    assert "No listing manifest published yet." in html \
+        or "Summary from the source repository" in html
+
+
+def test_page_with_a_description_has_no_note_and_no_loose_attribution(
+        index_dir, entry_path, tmp_path):
+    from camp.site import generate as site_generate
+    _with_upstream_release(entry_path)
+    listings = tmp_path / "listings"
+    listings.mkdir()
+    (listings / "mod_example.yml").write_text(
+        "name: Example\nsummary: One line.\ndescription: The long text.\n")
+    out = tmp_path / "site"
+    site_generate(index_dir, "https://repo.test", out, listings_dir=listings)
+    html = (out / "plugin" / "mod_example.html").read_text()
+    assert '<h2 class="sect">About</h2>' in html
+    assert html.count(UPSTREAM_ATTRIB) == 1
+    summary = html.index('<p class="dsummary">One line.</p>')
+    assert UPSTREAM_ATTRIB not in html[summary:summary + 400]
+    assert "No listing manifest published yet." not in html
+
+
 def test_repository_facts_name_their_host(index_dir, entry_path, tmp_path):
     # "★ 3 · 5 forks" read as a 3-of-5 rating; the line now says whose
     # numbers these are and spells out "stars" (GitHub counts PRs among
@@ -771,3 +815,21 @@ def test_release_counts_as_activity_for_health_and_updated(index_dir, entry_path
     site_generate(index_dir, "https://repo.test", out)
     html = (out / "plugin" / "mod_example.html").read_text()
     assert "Actively maintained" not in html
+
+
+def test_manifest_without_a_description_gets_no_note_about_a_missing_manifest(
+        index_dir, entry_path, tmp_path):
+    """The note says the maintainer has published no listing manifest. That
+    is false for a manifest that has a summary and no description."""
+    from camp.site import generate as site_generate
+    _with_upstream_release(entry_path)
+    listings = tmp_path / "listings"
+    listings.mkdir()
+    (listings / "mod_example.yml").write_text("name: Example\nsummary: One line.\n")
+    out = tmp_path / "site"
+    site_generate(index_dir, "https://repo.test", out, listings_dir=listings)
+    html = (out / "plugin" / "mod_example.html").read_text()
+    assert '<p class="dsummary">One line.</p>' in html
+    assert "has not published a listing manifest yet" not in html
+    assert "No listing manifest published yet." not in html
+    assert html.count(UPSTREAM_ATTRIB) == 1
