@@ -2,7 +2,8 @@
 
 import yaml
 
-from camp.advisory import AdvisorySet, next_id, validate_advisory, version_matches
+from camp.advisory import (AdvisorySet, feed_facts, next_id,
+                           validate_advisory, version_matches)
 from camp.composer import generate as composer_generate
 from camp.site import generate as site_generate
 
@@ -19,7 +20,7 @@ def test_version_matching():
 
 
 def _write_advisory(index_dir, component="mod_example", revoke=False,
-                    affected="<=1.0.0", advisory_id="CAMP-2026-0001"):
+                    affected="<=1.0.0", advisory_id="CAMP-2026-0001", **extra):
     path = index_dir / "advisories" / f"{advisory_id}.yml"
     path.parent.mkdir(parents=True, exist_ok=True)
     advisory = {
@@ -33,9 +34,24 @@ def _write_advisory(index_dir, component="mod_example", revoke=False,
         "published": "2026-07-11T00:00:00Z",
         "description": "Update immediately.",
     }
+    advisory.update(extra)
+    advisory = {key: value for key, value in advisory.items() if value is not None}
     with open(path, "w") as f:
         yaml.safe_dump(advisory, f, sort_keys=False)
     return path
+
+
+def _add_releases(index_dir, releases, component="mod_example"):
+    """Append (version, $plugin->version) releases to the fixture entry.
+    Only the feed reads them here, and it does not verify hashes."""
+    entry_path = index_dir / "plugins" / "mod" / f"{component}.yml"
+    entry = yaml.safe_load(entry_path.read_text())
+    for version, moodle_version in releases:
+        release = dict(entry["releases"][0])
+        release.update({"version": version, "tag": f"v{version}",
+                        "moodle-version": moodle_version})
+        entry["releases"].append(release)
+    entry_path.write_text(yaml.safe_dump(entry, sort_keys=False))
 
 
 def test_advisory_validates(index_dir):
@@ -47,6 +63,85 @@ def test_advisory_unknown_component_fails(index_dir):
     path = _write_advisory(index_dir, component="mod_ghost")
     problems = validate_advisory(path, index_dir=index_dir)
     assert any("not in the index" in p for p in problems)
+
+
+# --- the feed's camp object (camp-tools#97) ---------------------------------
+
+def test_feed_facts_carry_the_range_as_written_and_the_ledger_numbers():
+    releases = [{"version": "v5.2-r2", "moodle-version": 2026072500},
+                {"version": "v5.2-r1 (Build: 2026033101)", "moodle-version": 2026033101}]
+    advisory = {"affected-versions": "=v5.2-r1", "fixed-in": "v5.2-r2",
+                "revoke": True}
+    assert feed_facts(advisory, releases) == {
+        "affected-versions": "=v5.2-r1",
+        "affected-moodle-versions": [2026033101],
+        "revoked": True,
+        "fixed-in": "v5.2-r2",
+        "fixed-moodle-version": 2026072500,
+    }
+
+
+def test_feed_facts_list_is_ascending_whatever_the_ledger_order():
+    """The ledger is in publication order, and a backfill appends an older
+    release after a newer one."""
+    releases = [{"version": "5.0.3", "moodle-version": 2025041402},
+                {"version": "4.4.0", "moodle-version": 2024080100},
+                {"version": "5.3.1", "moodle-version": 2026113101},
+                {"version": "4.3.0", "moodle-version": 2023100900},
+                {"version": "4.4.1", "moodle-version": 2024080101}]
+    facts = feed_facts({"affected-versions": "<4.4.1", "fixed-in": "4.4.1"}, releases)
+    assert facts["affected-moodle-versions"] == [2023100900, 2024080100]
+    assert facts["fixed-moodle-version"] == 2024080101
+    # the other release line has higher numbers and is not in the range
+    facts = feed_facts({"affected-versions": ">=5.0.0,<5.3.1"}, releases)
+    assert facts["affected-moodle-versions"] == [2025041402]
+
+
+def test_feed_facts_without_a_fixed_version_or_without_it_in_the_ledger():
+    releases = [{"version": "1.0.0", "moodle-version": 2026011500}]
+    facts = feed_facts({"affected-versions": "<=1.0.0"}, releases)
+    assert "fixed-in" not in facts and "fixed-moodle-version" not in facts
+    assert facts["revoked"] is False
+
+    # fixed upstream in a release the registry never published
+    facts = feed_facts({"affected-versions": "<=1.0.0", "fixed-in": "1.1.0"}, releases)
+    assert facts["fixed-in"] == "1.1.0"
+    assert "fixed-moodle-version" not in facts
+
+    # the record and the ledger may differ on the tag-style prefix
+    facts = feed_facts({"affected-versions": "<=1.0.0", "fixed-in": "v1.0.0"}, releases)
+    assert facts["fixed-moodle-version"] == 2026011500
+
+
+def test_feed_keeps_composers_keys_and_adds_the_camp_object(index_dir):
+    """Composer and tool_camp 0.5.x read the nine keys that were always
+    there; none of them changes. `camp` is the one addition."""
+    from camp.composer import generate_advisories, package_metadata
+    _add_releases(index_dir, [("1.1.0", 2026020100)])
+    _write_advisory(index_dir, affected="=v1.0-r1", **{"fixed-in": "1.1.0"})
+    # a range in the -rN style, to show both spellings side by side
+    entry_path = index_dir / "plugins" / "mod" / "mod_example.yml"
+    entry = yaml.safe_load(entry_path.read_text())
+    entry["releases"][0]["version"] = "v1.0-r1"
+    entry_path.write_text(yaml.safe_dump(entry, sort_keys=False))
+
+    advisories_doc = generate_advisories(index_dir, "https://repo.test")
+    (record,) = advisories_doc["advisories"]["tester/moodle-mod_example"]
+    assert set(record) == {"advisoryId", "packageName", "title", "severity",
+                           "affectedVersions", "link", "cve", "reportedAt",
+                           "sources", "camp"}
+    assert record["affectedVersions"] == "=v1.0-patch1"     # for Composer
+    assert record["camp"] == {
+        "affected-versions": "=v1.0-r1",                   # as the record wrote it
+        "affected-moodle-versions": [2026011500],
+        "revoked": False,
+        "fixed-in": "1.1.0",
+        "fixed-moodle-version": 2026020100,
+    }
+    # the per-package file composer audit reads carries the same record
+    files = package_metadata(composer_generate(index_dir, "https://repo.test"),
+                             advisories_doc)
+    assert files["p2/tester/moodle-mod_example.json"]["security-advisories"] == [record]
 
 
 def test_advisory_misplaced_file_fails(index_dir, tmp_path):

@@ -18,7 +18,9 @@ Downstream effects, all mechanical:
 Version matching implements the subset of Composer constraint syntax the
 schema allows: comma-separated AND of >=, <=, >, <, = against dotted
 numeric versions (non-numeric suffixes are compared as strings, which is
-fine for the plugin ecosystem's versioning in practice).
+fine for the plugin ecosystem's versioning in practice). tool_camp carries
+the same matcher in PHP; tests/fixtures/advisory-matcher-vectors.json
+holds the cases both are tested against (camp-tools#97).
 """
 
 from __future__ import annotations
@@ -33,6 +35,12 @@ from .validate import ValidationError  # noqa: F401  (re-exported for callers)
 
 ADVISORIES_RELPATH = "advisories"
 _OP_RE = re.compile(r"^(>=|<=|>|<|=)(.+)$")
+
+
+def release_version(release: dict) -> str:
+    """A ledger release's version as advisories match it: the first word of
+    the release string, so "1.1.0 (Build: 2025070116)" is "1.1.0"."""
+    return str(release["version"]).split(" ")[0]
 
 
 def _version_key(version: str) -> tuple:
@@ -60,6 +68,36 @@ def version_matches(version: str, constraint: str) -> bool:
         if not ok:
             return False
     return True
+
+
+def feed_facts(advisory: dict, releases: list[dict]) -> dict:
+    """The `camp` object of an advisory in the published feed (camp-tools#97):
+    what a Moodle site needs to match and explain an advisory, beside the
+    keys Composer reads.
+
+    The range and the fixed version are as the record wrote them. The feed's
+    own affectedVersions is rewritten for Composer (=v5.2-r1 goes out as
+    =v5.2-patch1), and a site has the release string the plugin declares.
+    The $plugin->version numbers come from the ledger, so they cover the
+    releases the registry published and no others: a client that does not
+    find its number in the list falls back to the range."""
+    affected = sorted({release["moodle-version"] for release in releases
+                       if version_matches(release_version(release),
+                                          advisory["affected-versions"])})
+    facts: dict = {
+        "affected-versions": advisory["affected-versions"],
+        "affected-moodle-versions": affected,
+        "revoked": bool(advisory.get("revoke")),
+    }
+    fixed = advisory.get("fixed-in")
+    if fixed:
+        facts["fixed-in"] = fixed
+        fixed_key = _version_key(str(fixed))
+        for release in releases:
+            if _version_key(release_version(release)) == fixed_key:
+                facts["fixed-moodle-version"] = release["moodle-version"]
+                break
+    return facts
 
 
 @dataclass

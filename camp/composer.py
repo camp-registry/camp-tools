@@ -10,7 +10,10 @@ Dist URLs point at camp's source-verified artifacts. Moodle-branch support
 and review tier are carried as extra metadata. Security advisories go out
 twice in Composer's advisory format: the whole feed as
 security-advisories.json (what tool_camp matches locally) and per package
-under p2/, which is where `composer audit` actually looks.
+under p2/, which is where `composer audit` actually looks. Each record has
+a `camp` object beside Composer's keys (camp-tools#97): the range and the
+fixed version as the advisory wrote them, and the $plugin->version numbers
+of the affected and fixed ledger releases.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import sys
 from pathlib import Path
 
 from . import plugintypes, standardplugins
-from .advisory import AdvisorySet
+from .advisory import AdvisorySet, feed_facts
 from . import maturity
 from .moodleversions import (branch_names, branches_known_at, effective_supported,
                              next_branch)
@@ -303,7 +306,9 @@ def package_metadata(document: dict, advisories_doc: dict) -> dict[str, dict]:
 
 def generate_advisories(index_dir: str | Path, base_url: str) -> dict:
     """Security advisories in Packagist-compatible shape, so `composer
-    audit` surfaces them for installed packages (RFC §6.1)."""
+    audit` surfaces them for installed packages (RFC §6.1). Composer's keys
+    are as they always were; `camp` is the registry's own addition for
+    Moodle clients (see advisory.feed_facts) and Composer passes over it."""
     advisories = AdvisorySet.load(index_dir)
     entries_by_component = {}
     for entry_path in sorted(Path(index_dir).glob("plugins/*/*.yml")):
@@ -316,6 +321,7 @@ def generate_advisories(index_dir: str | Path, base_url: str) -> dict:
         if entry is None:
             continue
         name = _package_name(entry)
+        releases = entry.get("releases") or []
         document[name] = [{
             "advisoryId": advisory["id"],
             "packageName": name,
@@ -326,6 +332,7 @@ def generate_advisories(index_dir: str | Path, base_url: str) -> dict:
             "cve": advisory.get("cve"),
             "reportedAt": advisory["published"],
             "sources": [{"name": "camp", "remoteId": advisory["id"]}],
+            "camp": feed_facts(advisory, releases),
         } for advisory in component_advisories]
     return {"advisories": document}
 
