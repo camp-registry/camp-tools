@@ -11,7 +11,7 @@ indistinguishable), so absence renders as nothing — never a grey
 "not reviewed" chip.
 
 Reviews are keyed by frankenstyle component plus the plugin's
-$plugin->version integer — the one identifier Moodle itself trusts.
+$plugin->version number — the one identifier Moodle itself trusts.
 Release strings are display-only. A reviewed version that is not the
 release camp currently offers is shown with that caveat, and every chip
 carries the deeper one: the reviewer's subject is the moodle.org
@@ -25,6 +25,8 @@ import json
 import re
 import urllib.request
 from pathlib import Path
+
+from .versionphp import version_key
 
 DEFAULT_FEED_URL = "https://mdlshield.com/api/reviews/published"
 REVIEW_URL_PREFIX = "https://mdlshield.com/"
@@ -112,7 +114,7 @@ def fetch_feed(source: str) -> dict[str, dict[str, dict]] | None:
                 continue
             reviews.sort(key=lambda r: r["reviewed_at"], reverse=True)
             reviews[0]["plugin_url"] = plugin_url
-            out.setdefault(str(component)[:100], {})[str(version)[:20]] = reviews[0]
+            out.setdefault(str(component)[:100], {})[version_key(version)[:20]] = reviews[0]
     return out
 
 

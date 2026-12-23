@@ -1431,6 +1431,7 @@ document.addEventListener('DOMContentLoaded', function(){
 from .validate import newest_release as _newest_release  # noqa: E402
 from .validate import newest_stable_release as _newest_stable  # noqa: E402
 from . import maturity as _maturity  # noqa: E402
+from .versionphp import version_key as _plugin_version_key  # noqa: E402
 
 
 def _sniff_groups(rules: dict, top: int = 4) -> list[tuple[str, int]]:
@@ -2542,7 +2543,7 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
             # The security review follows the selected release inside the
             # install card (prerendered so the server and the picker render
             # identically); absence renders nothing, per the feed's model.
-            review = (reviews or {}).get(str(r.get("moodle-version", "")))
+            review = (reviews or {}).get(_plugin_version_key(r.get("moodle-version", "")))
             if review:
                 row["review_html"] = (
                     _linked(review["review_url"] or mdlshield_plugin_page(reviews),
@@ -3036,7 +3037,7 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
         # shows only the current release's and the install card follows the
         # selection. The reviewer's subject is always the moodle.org
         # distribution, never camp's tag-built ZIP.
-        ledger_mvs = {str(r.get("moodle-version", "")) for r in entry["releases"]}
+        ledger_mvs = {_plugin_version_key(r.get("moodle-version", "")) for r in entry["releases"]}
         rev_items = []
         for mv in sorted(reviews, key=lambda m: reviews[m]["reviewed_at"],
                          reverse=True):

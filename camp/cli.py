@@ -285,7 +285,7 @@ def _cmd_release(args: argparse.Namespace) -> int:
         "version": version,
         "tag": args.tag,
         "commit": artifact.commit,
-        "moodle-version": int(moodle_version) if moodle_version else 0,
+        "moodle-version": versionphp.plugin_version(moodle_version) or 0,
         "supported-moodle": supported,
     }
     # The declared range rides along so publish can re-expand the list

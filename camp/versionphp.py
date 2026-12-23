@@ -32,23 +32,48 @@ _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT_RE = re.compile(r"(?://|#).*")
 
 
-def parse_dependencies(text: str) -> dict[str, int | str]:
-    """Component -> minimum version int, or 'any' for ANY_VERSION.
+_VERSION_RE = re.compile(r"^\d+(\.\d+)?$")
+
+
+def plugin_version(raw) -> int | float | None:
+    """A `$plugin->version` literal as a number, or None when it is not one.
+
+    Moodle compares versions as numbers and accepts a decimal part
+    (core's own is `2026121500.00`; plugins use e.g. `2025032500.01`), so
+    the registry does too (camp-tools#94). A value with no fractional part
+    stays an int, so the usual YYYYMMDDXX is recorded exactly as before."""
+    text = str(raw).strip()
+    if not _VERSION_RE.match(text):
+        return None
+    whole, _, fraction = text.partition(".")
+    return int(whole) if not fraction.strip("0") else float(text)
+
+
+def version_key(raw) -> str:
+    """One spelling of a plugin version for matching the same release across
+    sources: `2026121500.00` and `2026121500` are one version, as are
+    `2025032500.10` and `2025032500.1`."""
+    number = plugin_version(raw)
+    return str(raw) if number is None else str(number)
+
+
+def parse_dependencies(text: str) -> dict[str, int | float | str]:
+    """Component -> minimum version number, or 'any' for ANY_VERSION.
 
     Empty dict when version.php declares no dependencies or the declaration
     is not statically readable. Keys must be valid frankenstyle; values must
-    be integer literals or ANY_VERSION/'any' — anything else drops the pair.
+    be number literals or ANY_VERSION/'any' — anything else drops the pair.
     """
     match = _DEPS_BLOCK_RE.search(text)
     if not match:
         return {}
     body = _BLOCK_COMMENT_RE.sub("", match.group(1))
     body = "\n".join(_LINE_COMMENT_RE.sub("", line) for line in body.splitlines())
-    deps: dict[str, int | str] = {}
+    deps: dict[str, int | float | str] = {}
     for component, raw in _PAIR_RE.findall(body):
         value = raw.strip()
-        if value.isdigit():
-            deps[component] = int(value)
+        if plugin_version(value) is not None:
+            deps[component] = plugin_version(value)
         elif value == "ANY_VERSION" or value.strip("'\"").lower() == "any":
             deps[component] = "any"
     return deps

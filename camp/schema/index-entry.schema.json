@@ -173,8 +173,8 @@
             "pattern": "^[0-9a-f]{40}$"
           },
           "moodle-version": {
-            "description": "$plugin->version (YYYYMMDDXX) at the tagged commit.",
-            "type": "integer",
+            "description": "$plugin->version at the tagged commit: YYYYMMDDXX, or with a decimal part as Moodle allows (2025032500.01).",
+            "type": "number",
             "minimum": 2000000000
           },
           "supported-moodle": {
@@ -241,7 +241,7 @@
   },
   "$defs": {
     "dependencies": {
-      "description": "Frankenstyle component -> minimum required $plugin->version integer, or 'any' (Moodle core's ANY_VERSION) when any installed version satisfies it.",
+      "description": "Frankenstyle component -> minimum required $plugin->version number, or 'any' (Moodle core's ANY_VERSION) when any installed version satisfies it.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
@@ -249,7 +249,7 @@
         "^[a-z][a-z0-9]*_[a-z][a-z0-9_]*$": {
           "anyOf": [
             {
-              "type": "integer",
+              "type": "number",
               "minimum": 0
             },
             {

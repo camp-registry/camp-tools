@@ -116,3 +116,48 @@ def test_dependency_declared_after_other_fields():
         $plugin->release = '1.2.3';
         """)
     assert parse_dependencies(text) == {"tool_camp": 2025070100}
+
+
+def test_plugin_version_accepts_a_decimal_part():
+    """Moodle compares versions as numbers; core's own is 2026121500.00
+    (camp-tools#94)."""
+    from camp.versionphp import plugin_version, version_key
+
+    assert plugin_version("2026011500") == 2026011500
+    assert isinstance(plugin_version("2026011500"), int)
+    assert isinstance(plugin_version("2026121500.00"), int)
+    assert plugin_version("2025032500.01") == 2025032500.01
+    assert plugin_version("2026122309.10") == 2026122309.1
+    assert plugin_version("MATURITY_STABLE") is None and plugin_version("") is None
+    assert version_key("2026121500.00") == version_key(2026121500) == "2026121500"
+    assert version_key("2026122309.10") == version_key(2026122309.1) == "2026122309.1"
+
+
+def test_dependency_minimum_with_a_decimal_part():
+    text = php("""\
+        $plugin->dependencies = ['mod_forum' => 2025032500.01, 'local_x' => 2024010100];
+        """)
+    assert parse_dependencies(text) == {"mod_forum": 2025032500.01, "local_x": 2024010100}
+
+
+def test_release_records_a_decimal_plugin_version(plugin_repo, entry_path):
+    import yaml
+
+    from camp.cli import main
+    from camp.validate import validate_entry
+    from conftest import git
+
+    version_php = plugin_repo / "version.php"
+    version_php.write_text(version_php.read_text()
+                           .replace("= 2026011500;", "= 2026011600.01;")
+                           .replace("'1.0.0'", "'1.1.0'")
+                           + "$plugin->dependencies = ['mod_forum' => 2025032500.01];\n")
+    git(plugin_repo, "add", "-A")
+    git(plugin_repo, "commit", "-q", "-m", "decimal version")
+    git(plugin_repo, "tag", "v1.1.0")
+
+    assert main(["release", str(entry_path), "v1.1.0", "--source", str(plugin_repo)]) == 0
+    record = yaml.safe_load(entry_path.read_text())["releases"][-1]
+    assert record["moodle-version"] == 2026011600.01
+    assert record["dependencies"] == {"mod_forum": 2025032500.01}
+    assert validate_entry(entry_path) == []
