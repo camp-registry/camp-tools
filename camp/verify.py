@@ -14,6 +14,11 @@ For every release in an index entry (RFC §4.2):
      (AUTHORS.md release rule three; Moodle's own grunt tooling stats each
      declared location in every installed component and aborts the whole
      site build on a missing one).
+
+A release already published (present, unchanged, in the base version of the
+entry) stops after step 2. It passed the rest before it merged and its ZIP is
+in the archive (D22); the commit SHA pins the source, so a rebuild could only
+fail over a change in camp's own tools.
 """
 
 from __future__ import annotations
@@ -106,9 +111,14 @@ def thirdparty_problems(zip_data: bytes, component: str) -> list[str] | None:
     return problems
 
 
-def verify_entry(entry_path: str | Path, source_override: str | None = None) -> list[ReleaseResult]:
-    """Verify every release of one index entry. source_override uses a local
+def verify_entry(entry_path: str | Path, source_override: str | None = None,
+                 published: list[dict] | None = None) -> list[ReleaseResult]:
+    """Verify the releases of one index entry. source_override uses a local
     checkout instead of cloning (for development and for CI cache hits).
+
+    `published` is the release list of the entry on the base branch. A record
+    identical to one of those only has its tag checked against the recorded
+    commit; it is not rebuilt. Without it every release is rebuilt.
 
     Advisory-revoked releases are recorded history, not live claims: they
     are withdrawn from every installation channel and their artifacts are
@@ -158,6 +168,11 @@ def verify_entry(entry_path: str | Path, source_override: str | None = None) -> 
                 )
                 continue
             result.checks.append(f"tag {release['tag']} -> {commit[:12]} matches ledger")
+
+            if published and release in published:
+                result.checks.append(
+                    "already published — archived artifact stands, not rebuilt")
+                continue
 
             try:
                 artifact = build_zip(repo, release["tag"], component)

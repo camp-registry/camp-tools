@@ -203,6 +203,68 @@ def test_verify_detects_moved_tag(plugin_repo, entry_path):
     assert any("moved" in problem for problem in results[0].problems)
 
 
+def _append_release(plugin_repo, entry_path):
+    """Tag v1.1.0 and append its record; returns the base entry's path."""
+    from camp.build import resolve_tag
+
+    base_path = entry_path.parent.parent.parent.parent / "base-entry.yml"
+    base_path.write_text(entry_path.read_text())
+    (plugin_repo / "lib.php").write_text("<?php // next\n")
+    git(plugin_repo, "add", "-A")
+    git(plugin_repo, "commit", "-q", "-m", "next")
+    git(plugin_repo, "tag", "v1.1.0")
+    entry = yaml.safe_load(entry_path.read_text())
+    entry["releases"].append({
+        **entry["releases"][0], "version": "1.1.0", "tag": "v1.1.0",
+        "commit": resolve_tag(str(plugin_repo), "v1.1.0"),
+        "zip-sha256": build_zip(str(plugin_repo), "v1.1.0", "mod_example").sha256})
+    entry_path.write_text(yaml.safe_dump(entry))
+    return base_path
+
+
+def test_verify_base_rebuilds_only_new_releases(plugin_repo, entry_path, monkeypatch):
+    from camp import cli, verify
+
+    base_path = _append_release(plugin_repo, entry_path)
+    built = []
+
+    def spy(repo, tag, component):
+        built.append(tag)
+        return build_zip(repo, tag, component)
+
+    monkeypatch.setattr(verify, "build_zip", spy)
+    argv = ["verify", str(entry_path), "--source", str(plugin_repo), "--base"]
+    assert cli.main(argv + [str(base_path)]) == 0
+    assert built == ["v1.1.0"]
+
+    # A base file that does not exist (new plugin): everything is new.
+    built.clear()
+    assert cli.main(argv + [str(base_path) + ".missing"]) == 0
+    assert built == ["v1.0.0", "v1.1.0"]
+
+
+def test_verify_base_still_fails_a_moved_published_tag(plugin_repo, entry_path):
+    base = yaml.safe_load(_append_release(plugin_repo, entry_path).read_text())
+    git(plugin_repo, "tag", "-f", "v1.0.0", "v1.1.0")
+
+    results = verify_entry(entry_path, source_override=str(plugin_repo),
+                           published=base["releases"])
+    assert [r.ok for r in results] == [False, True]
+    assert "moved" in results[0].problems[0]
+
+
+def test_verify_base_rebuilds_an_edited_published_record(plugin_repo, entry_path):
+    """Only an unchanged record counts as published."""
+    base = yaml.safe_load(entry_path.read_text())
+    entry = yaml.safe_load(entry_path.read_text())
+    entry["releases"][0]["zip-sha256"] = "0" * 64
+    entry_path.write_text(yaml.safe_dump(entry))
+
+    results = verify_entry(entry_path, source_override=str(plugin_repo),
+                           published=base["releases"])
+    assert not results[0].ok
+
+
 def test_verify_detects_ledger_hash_tamper(plugin_repo, entry_path):
     entry = yaml.safe_load(entry_path.read_text())
     entry["releases"][0]["zip-sha256"] = "0" * 64

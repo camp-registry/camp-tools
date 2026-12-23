@@ -1,7 +1,7 @@
 """camp command-line interface.
 
     camp validate <entry.yml>...          validate index entries
-    camp verify <entry.yml> [--source P]  rebuild + verify every release
+    camp verify <entry.yml> [--source P] [--base B]  rebuild + verify releases (with B, only new ones)
     camp build <repo> <tag> <component>   build a canonical ZIP (writes file, prints sha256)
     camp release <entry.yml> <tag> [--source P]
                                           compute and append a release to an entry (author/PR tooling)
@@ -101,7 +101,11 @@ def _update_notice() -> None:
 
 def _cmd_verify(args: argparse.Namespace) -> int:
     _update_notice()
-    results = verify_entry(args.entry, source_override=args.source)
+    published = None
+    if args.base and Path(args.base).exists():
+        published = load_entry(args.base).get("releases")
+    results = verify_entry(args.entry, source_override=args.source,
+                           published=published)
     failed = False
     for result in results:
         marker = "ok  " if result.ok else "FAIL"
@@ -1164,9 +1168,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("listings", nargs="+")
     p.set_defaults(func=_cmd_validate_listing)
 
-    p = sub.add_parser("verify", help="rebuild and verify every release of an entry")
+    p = sub.add_parser("verify", help="rebuild and verify the releases of an entry")
     p.add_argument("entry")
     p.add_argument("--source", help="use a local checkout instead of cloning")
+    p.add_argument("--base", help="entry file at the PR base (may not exist for new "
+                                  "plugins): releases already in it only have their "
+                                  "tag checked, not rebuilt")
     p.set_defaults(func=_cmd_verify)
 
     p = sub.add_parser("build", help="build a canonical distribution ZIP")
