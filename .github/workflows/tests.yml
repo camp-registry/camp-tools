@@ -37,7 +37,15 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install with the dev extra
         run: pip install --quiet ".[dev]"
+      # The Composer build (camp/composerbuild.py) runs `php` from the
+      # runner image with no setup step, in every workflow that builds a
+      # release. Show what the image has, then let the suite do one real
+      # build with it (tests/test_composer_build_real.py).
+      - name: PHP on the runner
+        run: php --version
       - name: Run the suite
+        env:
+          CAMP_TEST_COMPOSER: "1"
         run: python -m pytest tests -q
 
   base-install:

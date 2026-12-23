@@ -58,6 +58,13 @@ COMPOSER_PHAR_SHA256 = "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9
 
 LISTING_PATH = ".camp/listing.yml"
 
+# The version Composer records for the plugin itself in
+# vendor/composer/installed.php. Left to itself Composer asks git (or hg,
+# svn, fossil) about the folder it runs in, so a build under somebody's
+# checkout would record that checkout's branch and commit. This is the
+# value Composer falls back to when it finds no repository at all.
+ROOT_VERSION = "1.0.0+no-version-set"
+
 NEVER_BUNDLED = frozenset({"moodle/moodle", "moodle/lms", "moodle/composer-installer"})
 
 # composer.json `config` keys that only shape the generated autoloader.
@@ -212,10 +219,11 @@ def _run_composer(root: Path) -> None:
     command = _composer_command()
     home = root.parent / "home"
     home.mkdir(exist_ok=True)
-    # A fresh environment: no COMPOSER_AUTH, COMPOSER_ROOT_VERSION or
-    # other inherited setting can reach the build.
+    # A fresh environment: no COMPOSER_AUTH or other inherited setting can
+    # reach the build, and the root version is fixed (see ROOT_VERSION).
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home),
-           "COMPOSER_HOME": str(home / "composer"), "COMPOSER_NO_INTERACTION": "1"}
+           "COMPOSER_HOME": str(home / "composer"), "COMPOSER_NO_INTERACTION": "1",
+           "COMPOSER_ROOT_VERSION": ROOT_VERSION}
 
     def run(*args: str) -> subprocess.CompletedProcess:
         try:

@@ -1,0 +1,8 @@
+{
+    "name": "acme/moodle-mod_example",
+    "type": "moodle-mod",
+    "require": {
+        "php": ">=8.1",
+        "symfony/polyfill-ctype": "1.37.0"
+    }
+}
