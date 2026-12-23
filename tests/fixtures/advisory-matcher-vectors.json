@@ -122,5 +122,25 @@
   {"version": "3.6", "constraint": "<=3.7", "matches": true},
   {"version": "3.8", "constraint": "<=3.7", "matches": false},
   {"version": "0.1.5", "constraint": "<0.1.6", "matches": true},
-  {"version": "0.2.0", "constraint": "<0.1.6", "matches": false}
+  {"version": "0.2.0", "constraint": "<0.1.6", "matches": false},
+
+  {"version": "v5.3-r10", "constraint": ">v5.3-r9", "matches": true},
+  {"version": "v5.3-r10", "constraint": "<v5.3-r9", "matches": false},
+  {"version": "v5.3-r9", "constraint": "<v5.3-r10", "matches": true},
+  {"version": "v5.3-r2", "constraint": "<v5.3-r10", "matches": true},
+  {"version": "v5.3-r1", "constraint": "<v5.3-r10", "matches": true},
+  {"version": "v5.3-r10", "constraint": "<v5.3-r10", "matches": false},
+  {"version": "v5.3-r10", "constraint": "=v5.3-r10", "matches": true},
+  {"version": "v5.3-r1", "constraint": "=v5.3-r10", "matches": false},
+  {"version": "v5.3-r11", "constraint": ">=v5.3-r10", "matches": true},
+  {"version": "v5.3-r9", "constraint": ">=v5.3-r2,<v5.3-r10", "matches": true},
+  {"version": "v5.3-r10", "constraint": ">=v5.3-r2,<v5.3-r10", "matches": false},
+  {"version": "v5.3-r100", "constraint": ">v5.3-r99", "matches": true},
+  {"version": "v5.3-r01", "constraint": "=v5.3-r1", "matches": true},
+  {"version": "1.2.0-beta10", "constraint": ">1.2.0-beta2", "matches": true},
+  {"version": "1.2.0-beta2", "constraint": "<1.2.0-beta10", "matches": true},
+  {"version": "1.2.0-rc2", "constraint": "<1.2.0-rc10", "matches": true},
+  {"version": "1.2.0-rc1", "constraint": ">1.2.0-beta10", "matches": true},
+  {"version": "1.2.0-beta10", "constraint": "<1.2.0-rc1", "matches": true},
+  {"version": "v5.3", "constraint": "<v5.3-r1", "matches": true}
 ]

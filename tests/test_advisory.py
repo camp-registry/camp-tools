@@ -255,6 +255,34 @@ def test_feed_keeps_composers_keys_and_adds_the_camp_object(index_dir):
     assert files["p2/tester/moodle-mod_example.json"]["security-advisories"] == [record]
 
 
+# --- a number in the suffix of a release name (camp-tools#102) ---------------
+
+def test_a_number_in_the_suffix_is_compared_as_a_number():
+    """As text, -r10 sorts below -r9, and a range that ends at -r10 lost
+    -r2 to -r9."""
+    assert version_matches("v5.3-r10", ">v5.3-r9")
+    assert not version_matches("v5.3-r10", "<v5.3-r9")
+    covered = [n for n in range(1, 12) if version_matches(f"v5.3-r{n}", "<v5.3-r10")]
+    assert covered == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    # text still decides before a number does
+    assert version_matches("1.2.0-rc1", ">1.2.0-beta10")
+
+
+def test_feed_numbers_cover_every_release_below_r10():
+    releases = [{"version": f"v5.3-r{n}", "moodle-version": 2026010100 + n}
+                for n in range(1, 12)]
+    facts = feed_facts({"affected-versions": "<v5.3-r10", "fixed-in": "v5.3-r10"}, releases)
+    assert facts["affected-moodle-versions"] == [2026010100 + n for n in range(1, 10)]
+    assert facts["fixed-moodle-version"] == 2026010110
+
+
+def test_newest_release_is_r10_not_r9():
+    from camp.validate import newest_release
+    entry = {"releases": [{"version": "v5.3-r9"}, {"version": "v5.3-r10"},
+                          {"version": "v5.3-r2"}]}
+    assert newest_release(entry)["version"] == "v5.3-r10"
+
+
 def test_advisory_misplaced_file_fails(index_dir, tmp_path):
     path = _write_advisory(index_dir)
     stray = tmp_path / "CAMP-2026-0001.yml"

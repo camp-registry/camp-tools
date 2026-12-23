@@ -28,8 +28,9 @@ page, so it names its sources in `references`.
 
 Version matching implements the subset of Composer constraint syntax the
 schema allows: comma-separated AND of >=, <=, >, <, = against dotted
-numeric versions (non-numeric suffixes are compared as strings, which is
-fine for the plugin ecosystem's versioning in practice). tool_camp carries
+numeric versions. A suffix after the numbers is compared as text, except
+that a run of digits in it is compared as a number, so -r10 is above -r9
+and -beta10 above -beta2 (camp-tools#102). tool_camp carries
 the same matcher in PHP; tests/fixtures/advisory-matcher-vectors.json
 holds the cases both are tested against (camp-tools#97).
 """
@@ -63,14 +64,23 @@ def release_version(release: dict) -> str:
     return str(release["version"]).split(" ")[0]
 
 
+def _suffix_key(suffix: str) -> tuple:
+    """What follows the numeric prefix, as alternating runs of text and
+    digits with each run of digits read as a number: "-r10" is ("-r", 10)
+    and sorts above "-r9" (camp-tools#102). A suffix never starts with a
+    digit, so two keys always hold the same kind of run at the same place."""
+    return tuple(int(run) if run.isdigit() else run
+                 for run in re.findall(r"\d+|\D+", suffix))
+
+
 def _version_key(version: str) -> tuple:
     """Sortable key: numeric dotted prefix, then any remaining suffix."""
     version = version.lstrip("vV")
     match = re.match(r"^(\d+(?:\.\d+)*)(.*)$", version)
     if not match:
-        return ((), version)
+        return ((), _suffix_key(version))
     numbers = tuple(int(part) for part in match.group(1).split("."))
-    return (numbers, match.group(2))
+    return (numbers, _suffix_key(match.group(2)))
 
 
 def version_matches(version: str, constraint: str) -> bool:
