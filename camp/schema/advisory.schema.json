@@ -13,8 +13,14 @@
       "pattern": "^CAMP-[0-9]{4}-[0-9]{4}$"
     },
     "component": {
+      "description": "The plugin's frankenstyle component. It need not have an index entry: the registry also issues advisories for plugins it does not list (see unlisted).",
       "type": "string",
       "pattern": "^[a-z][a-z0-9]*_[a-z][a-z0-9_]*$"
+    },
+    "unlisted": {
+      "description": "Set to true when the component has no index entry: an advisory for a plugin the registry does not list. It is stated on purpose, so that a mistyped component cannot pass for one. Such an advisory is published under camp/moodle-<component>, needs references (where the plugin is distributed, and what the advisory rests on) and cannot set revoke.",
+      "type": "boolean",
+      "default": false
     },
     "kind": {
       "description": "What the advisory is. security: a vulnerability in the plugin's code. withdrawal: a release taken out of installation for another stated reason (a defective release, a defective publication record); it sets revoke. The kind changes how the advisory is worded, never who is told about it. A record without the field is security.",

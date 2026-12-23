@@ -17,7 +17,9 @@ security-advisories.json (what tool_camp matches locally) and per package
 under p2/, which is where `composer audit` actually looks. Each record has
 a `camp` object beside Composer's keys (camp-tools#97): the kind, the range
 and the fixed version as the advisory wrote them, and the $plugin->version
-numbers of the affected and fixed ledger releases.
+numbers of the affected and fixed ledger releases. An advisory for a plugin
+the registry does not list is in the whole feed under
+camp/moodle-<component> (camp-tools#100).
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ import sys
 from pathlib import Path
 
 from . import plugintypes, standardplugins
-from .advisory import AdvisorySet, feed_facts
+from .advisory import UNLISTED_VENDOR, AdvisorySet, feed_facts
 from . import maturity
 from .moodleversions import (branch_names, branches_known_at, effective_supported,
                              next_branch)
@@ -337,7 +339,12 @@ def generate_advisories(index_dir: str | Path, base_url: str) -> dict:
     """Advisories in Packagist-compatible shape, so `composer audit`
     surfaces them for installed packages (RFC §6.1). Composer's keys are
     as they always were; `camp` is the registry's own addition for Moodle
-    clients (see advisory.feed_facts) and Composer passes over it."""
+    clients (see advisory.feed_facts) and Composer passes over it.
+
+    An advisory for a component without an index entry (camp-tools#100) is
+    written under camp/moodle-<component>: tool_camp takes the component
+    from the part after "moodle-". Should the plugin be listed later, its
+    advisories move to the maintainer's package name with it."""
     advisories = AdvisorySet.load(index_dir)
     entries_by_component = {}
     for entry_path in sorted(Path(index_dir).glob("plugins/*/*.yml")):
@@ -347,10 +354,9 @@ def generate_advisories(index_dir: str | Path, base_url: str) -> dict:
     document: dict[str, list] = {}
     for component, component_advisories in sorted(advisories.by_component.items()):
         entry = entries_by_component.get(component)
-        if entry is None:
-            continue
-        name = _package_name(entry)
-        releases = entry.get("releases") or []
+        name = (_package_name(entry) if entry is not None
+                else f"{UNLISTED_VENDOR}/{PLUGIN_TYPE_PREFIX}{component}")
+        releases = (entry or {}).get("releases") or []
         document[name] = [{
             "advisoryId": advisory["id"],
             "packageName": name,

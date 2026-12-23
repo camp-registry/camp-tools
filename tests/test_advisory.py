@@ -59,10 +59,82 @@ def test_advisory_validates(index_dir):
     assert validate_advisory(path, index_dir=index_dir) == []
 
 
-def test_advisory_unknown_component_fails(index_dir):
-    path = _write_advisory(index_dir, component="mod_ghost")
-    problems = validate_advisory(path, index_dir=index_dir)
-    assert any("not in the index" in p for p in problems)
+# --- a plugin the registry does not list (camp-tools#100) -------------------
+
+SOURCES = ["https://example.org/block_ghost/releases"]
+
+
+def test_advisory_for_an_unlisted_plugin_validates(index_dir):
+    path = _write_advisory(index_dir, component="block_ghost", unlisted=True,
+                           references=SOURCES)
+    assert validate_advisory(path, index_dir=index_dir) == []
+    assert validate_advisory(path) == []
+
+
+def test_a_component_missing_from_the_index_must_say_it_is_unlisted(index_dir):
+    """A plugin the registry does not list and a mistyped component look
+    the same, so the record states which it is, and a typo is shown the
+    listed name it is close to."""
+    typo = _write_advisory(index_dir, component="mod_exampel")
+    assert validate_advisory(typo, index_dir=index_dir) == [
+        "component mod_exampel is not in the index (did you mean mod_example?); "
+        "if CAMP does not list this plugin, set unlisted: true"]
+
+    far = _write_advisory(index_dir, component="block_ghost",
+                          advisory_id="CAMP-2026-0002")
+    assert validate_advisory(far, index_dir=index_dir) == [
+        "component block_ghost is not in the index; "
+        "if CAMP does not list this plugin, set unlisted: true"]
+    # without an index to look in, the record alone is all that is checked
+    assert validate_advisory(far) == []
+
+
+def test_unlisted_is_refused_for_a_component_that_is_in_the_index(index_dir):
+    path = _write_advisory(index_dir, unlisted=True, references=SOURCES)
+    assert validate_advisory(path, index_dir=index_dir) == [
+        "component mod_example is in the index: remove unlisted"]
+
+
+def test_unlisted_advisory_needs_references(index_dir):
+    """It has no plugin page that says where the plugin comes from."""
+    needs = ("an advisory for a plugin CAMP does not list needs references: "
+             "where the plugin is distributed, and what the advisory rests on")
+    path = _write_advisory(index_dir, component="block_ghost", unlisted=True)
+    assert validate_advisory(path, index_dir=index_dir) == [needs]
+    path = _write_advisory(index_dir, component="block_ghost", unlisted=True,
+                           references=[])
+    assert validate_advisory(path) == [needs]
+
+
+def test_unlisted_advisory_cannot_revoke(index_dir):
+    """Nothing of an unlisted plugin is in an installation channel, so
+    there is nothing to withdraw. That rules out a withdrawal as well."""
+    cannot = ("an advisory for a plugin CAMP does not list cannot revoke: "
+              "there is nothing to withdraw")
+    path = _write_advisory(index_dir, component="block_ghost", unlisted=True,
+                           references=SOURCES, revoke=True)
+    assert validate_advisory(path, index_dir=index_dir) == [cannot]
+    path = _write_advisory(index_dir, component="block_ghost", unlisted=True,
+                           references=SOURCES, revoke=True, kind="withdrawal")
+    assert validate_advisory(path) == [cannot]
+
+
+def test_unlisted_advisory_is_in_the_feed_under_the_camp_vendor(index_dir):
+    from camp.composer import generate_advisories
+    _write_advisory(index_dir, component="block_ghost", affected="<=3.7",
+                    unlisted=True, references=SOURCES, **{"fixed-in": None})
+    feed = generate_advisories(index_dir, "https://repo.test")["advisories"]
+    (record,) = feed["camp/moodle-block_ghost"]
+    assert record["packageName"] == "camp/moodle-block_ghost"
+    assert record["advisoryId"] == "CAMP-2026-0001"
+    assert record["affectedVersions"] == "<=3.7"
+    assert record["link"] == "https://repo.test/advisories/CAMP-2026-0001.html"
+    # no ledger behind it: no version numbers, and it revokes nothing
+    assert record["camp"] == {"kind": "security", "affected-versions": "<=3.7",
+                              "affected-moodle-versions": [], "revoked": False}
+    # it is not a package: nothing to install, no per-package file
+    assert "camp/moodle-block_ghost" not in \
+        composer_generate(index_dir, "https://repo.test")["packages"]
 
 
 # --- kind (camp-tools#98) ---------------------------------------------------

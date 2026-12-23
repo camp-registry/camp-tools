@@ -1,5 +1,5 @@
 """How the site words an advisory: security advisory or withdrawal
-(camp-tools#98)."""
+(camp-tools#98), plugin listed by the registry or not (camp-tools#100)."""
 
 import re
 
@@ -8,6 +8,8 @@ import yaml
 
 from camp.site import generate as site_generate
 
+UNLISTED = ("CAMP does not list this plugin. The advisory applies to any site "
+            "that has it installed.")
 WITHDRAWAL_INTRO = ("A withdrawal takes a release out of installation for a reason "
                     "other than a vulnerability, for example a defective release or "
                     "a defective publication record.")
@@ -117,6 +119,40 @@ def test_security_page_without_a_fixed_version(index_dir, build):
     assert facts["Fixed in"] == "no fixed version"
 
 
+def test_listed_component_is_linked(index_dir, build):
+    _advisory(index_dir, 1)
+    html = build()("advisories/CAMP-2026-0001.html")
+    assert dict(_facts(html))["Component"] == \
+        '<a class="mono" href="/plugin/mod_example.html">mod_example</a>'
+    assert UNLISTED not in html
+
+
+def test_unlisted_component_is_not_linked(index_dir, build):
+    _advisory(index_dir, 1, component="block_ghost")
+    html = build()("advisories/CAMP-2026-0001.html")
+    assert dict(_facts(html))["Component"] == '<span class="mono">block_ghost</span>'
+    assert "/plugin/" not in html
+    # between the facts table and the details
+    assert html.index("Published") < html.index(UNLISTED) < html.index(">Details<")
+
+
+def test_delisted_component_is_not_linked_either(index_dir, build):
+    """A delisted entry has no plugin page, so a link would lead nowhere.
+    The sentence holds for it too: it says nothing of what CAMP published
+    before."""
+    path = index_dir / "plugins" / "mod" / "mod_example.yml"
+    entry = yaml.safe_load(path.read_text())
+    entry["status"] = "delisted"
+    path.write_text(yaml.safe_dump(entry, sort_keys=False))
+    _advisory(index_dir, 1)
+    read = build()
+    html = read("advisories/CAMP-2026-0001.html")
+    assert dict(_facts(html))["Component"] == '<span class="mono">mod_example</span>'
+    assert "/plugin/mod_example.html" not in html
+    assert UNLISTED in html
+    assert "/plugin/mod_example.html" not in read("advisories/index.html")
+
+
 # --- the index --------------------------------------------------------------
 
 def _headings(html):
@@ -173,6 +209,15 @@ def test_index_with_both_kinds(index_dir, build):
     security, withdrawals = _main(html).split(">Withdrawals</h2>")
     assert "CAMP-2026-0004" not in security
     assert "CAMP-2026-0003" not in withdrawals
+
+
+def test_index_does_not_link_an_unlisted_component(index_dir, build):
+    _advisory(index_dir, 1, component="block_ghost")
+    _withdrawal(index_dir, 2, component="block_ghost")
+    html = build()("advisories/index.html")
+    assert html.count('(<span class="mono">block_ghost</span>, '
+                      'not listed by CAMP)</li>') == 2
+    assert "/plugin/" not in html
 
 
 # --- the plugin page --------------------------------------------------------

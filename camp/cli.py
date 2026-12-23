@@ -703,6 +703,9 @@ def _cmd_advisory_new(args: argparse.Namespace) -> int:
     scaffold = {
         "id": advisory_id,
         "component": args.component,
+        # Stated on purpose: a mistyped component looks the same as a
+        # plugin the registry does not list (camp-tools#100).
+        **({"unlisted": True} if getattr(args, "unlisted", False) else {}),
         "kind": kind,
         "title": args.title or "TODO: one-line summary",
         "severity": args.severity,
@@ -717,6 +720,10 @@ def _cmd_advisory_new(args: argparse.Namespace) -> int:
     scaffold["revoke"] = bool(getattr(args, "revoke", False)) or kind == "withdrawal"
     scaffold["published"] = now
     scaffold["description"] = "TODO: impact and what administrators should do.\n"
+    if getattr(args, "unlisted", False):
+        # No plugin page says where this plugin comes from, so the advisory
+        # does; validate-advisory refuses the empty list.
+        scaffold["references"] = []
     with open(out_path, "w") as f:
         yaml.safe_dump(scaffold, f, sort_keys=False, allow_unicode=True)
     print(f"scaffolded {out_path}")
@@ -1405,6 +1412,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--title")
     p.add_argument("--affected", help='constraint, e.g. ">=1.0,<1.4.2"')
     p.add_argument("--year", help="advisory-id year (default: current)")
+    p.add_argument("--unlisted", action="store_true",
+                   help="the registry does not list this plugin: the component "
+                        "has no index entry. Needs references, cannot revoke")
     p.add_argument("--revoke", action="store_true",
                    help="withdraw the affected versions from installation channels")
     p.add_argument("--fixed-in", dest="fixed_in", metavar="VERSION",
@@ -1413,7 +1423,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("validate-advisory", help="validate advisory files")
     p.add_argument("advisories", nargs="+")
-    p.add_argument("--index-dir", help="also cross-check the component exists in this index")
+    p.add_argument("--index-dir", help="also cross-check against this index: the component "
+                   "has an entry, or the advisory says unlisted: true")
     p.set_defaults(func=_cmd_validate_advisory)
 
     p = sub.add_parser("scan-gitlab", help="discover Moodle plugins on GitLab.com and write Tier 0 entries")

@@ -20,6 +20,12 @@ vulnerability in the plugin's code, `withdrawal` takes a release out of
 installation for another stated reason. The kind changes how an advisory
 is worded, never who is told about it.
 
+The component need not have an index entry (camp-tools#100): the registry
+also issues advisories for plugins it does not list. Such an advisory says
+so itself (`unlisted: true`), because a mistyped component looks the same.
+It has no ledger behind it, so it cannot revoke anything, and no plugin
+page, so it names its sources in `references`.
+
 Version matching implements the subset of Composer constraint syntax the
 schema allows: comma-separated AND of >=, <=, >, <, = against dotted
 numeric versions (non-numeric suffixes are compared as strings, which is
@@ -39,6 +45,9 @@ import yaml
 from .validate import ValidationError  # noqa: F401  (re-exported for callers)
 
 ADVISORIES_RELPATH = "advisories"
+# Vendor of the package name an advisory is published under when its
+# component has no index entry: camp/moodle-<component> (camp-tools#100).
+UNLISTED_VENDOR = "camp"
 _OP_RE = re.compile(r"^(>=|<=|>|<|=)(.+)$")
 
 
@@ -112,6 +121,12 @@ def feed_facts(advisory: dict, releases: list[dict]) -> dict:
     return facts
 
 
+def entry_path(index_dir: str | Path, component: str) -> Path:
+    """Where a component's index entry lives, whether or not it exists."""
+    return (Path(index_dir) / "plugins" / component.partition("_")[0]
+            / f"{component}.yml")
+
+
 @dataclass
 class AdvisorySet:
     """All advisories in an index tree, keyed by component."""
@@ -177,13 +192,45 @@ def validate_advisory(path: str | Path, index_dir: str | Path | None = None) -> 
         problems.append("a withdrawal takes its versions out of installation: "
                         "set revoke: true")
 
+    # A plugin the registry does not list (camp-tools#100). Nothing of it
+    # is in an installation channel, and it has no plugin page that says
+    # where it comes from.
+    unlisted = bool(advisory.get("unlisted"))
+    if unlisted and advisory.get("revoke"):
+        problems.append("an advisory for a plugin CAMP does not list cannot "
+                        "revoke: there is nothing to withdraw")
+    if unlisted and not advisory.get("references"):
+        problems.append("an advisory for a plugin CAMP does not list needs "
+                        "references: where the plugin is distributed, and what "
+                        "the advisory rests on")
+
     if index_dir is not None:
         component = advisory["component"]
-        plugintype = component.partition("_")[0]
-        entry_path = Path(index_dir) / "plugins" / plugintype / f"{component}.yml"
-        if not entry_path.exists():
-            problems.append(f"component {component} is not in the index")
+        listed = entry_path(index_dir, component).exists()
+        if unlisted and listed:
+            problems.append(f"component {component} is in the index: "
+                            f"remove unlisted")
+        if not unlisted and not listed:
+            near = _nearest_listed(index_dir, component)
+            hint = f" (did you mean {near}?)" if near else ""
+            problems.append(f"component {component} is not in the index{hint}; "
+                            f"if CAMP does not list this plugin, set "
+                            f"unlisted: true")
     return problems
+
+
+def _nearest_listed(index_dir: str | Path, component: str) -> str | None:
+    """The listed component a mistyped one most likely meant, if any is
+    close. Compared without the plugin type, which every name in the folder
+    shares and which would make unrelated names look alike."""
+    import difflib
+
+    prefix = component.partition("_")[0] + "_"
+    listed = [p.stem.removeprefix(prefix)
+              for p in entry_path(index_dir, component).parent.glob("*.yml")]
+    near = difflib.get_close_matches(component.removeprefix(prefix), listed,
+                                     n=1, cutoff=0.85)
+    return f"{prefix}{near[0]}" if near else None
 
 
 def next_id(index_dir: str | Path, year: int) -> str:

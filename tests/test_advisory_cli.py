@@ -44,3 +44,44 @@ def test_scaffold_kind_withdrawal_revokes_without_being_told(tmp_path):
     keys = list(doc)
     assert keys.index("component") < keys.index("kind") < keys.index("title")
     assert validate_advisory(path) == []
+
+
+def test_scaffold_unlisted_marks_the_record_and_asks_for_references(tmp_path, capsys):
+    """camp-tools#100: an advisory for a plugin the registry does not list
+    says so, and names its sources because no plugin page does."""
+    index = tmp_path / "index"
+    (index / "plugins" / "mod").mkdir(parents=True)
+    (index / "plugins" / "mod" / "mod_example.yml").write_text("component: mod_example\n")
+    assert cli.main(["advisory", str(index), "block_ghost", "--severity", "high",
+                     "--unlisted"]) == 0
+    path = next((index / "advisories").glob("*.yml"))
+    doc = yaml.safe_load(path.read_text())
+    assert doc["unlisted"] is True
+    assert doc["references"] == []
+    keys = list(doc)
+    assert keys.index("component") < keys.index("unlisted") < keys.index("kind")
+    capsys.readouterr()
+
+    # the scaffold is not publishable until the sources are filled in
+    assert cli.main(["validate-advisory", str(path), "--index-dir", str(index)]) == 1
+    assert "needs references" in capsys.readouterr().out
+
+    doc["references"] = ["https://example.org/block_ghost"]
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    assert cli.main(["validate-advisory", str(path), "--index-dir", str(index)]) == 0
+    assert f"ok   {path}" in capsys.readouterr().out
+
+
+def test_validate_advisory_fails_a_mistyped_component_with_a_hint(tmp_path, capsys):
+    index = tmp_path / "index"
+    (index / "plugins" / "mod").mkdir(parents=True)
+    (index / "plugins" / "mod" / "mod_example.yml").write_text("component: mod_example\n")
+    assert cli.main(["advisory", str(index), "mod_exampel", "--severity", "low"]) == 0
+    path = next((index / "advisories").glob("*.yml"))
+    assert "unlisted" not in yaml.safe_load(path.read_text())
+    capsys.readouterr()
+
+    assert cli.main(["validate-advisory", str(path), "--index-dir", str(index)]) == 1
+    out = capsys.readouterr().out
+    assert f"FAIL {path}" in out
+    assert "mod_exampel is not in the index (did you mean mod_example?)" in out

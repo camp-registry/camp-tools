@@ -2289,16 +2289,26 @@ def _advisory_cards(items: list[dict]) -> str:
     return "\n".join(cards)
 
 
-def _advisory_page(advisory: dict) -> str:
+def _advisory_component(component: str, listed: bool) -> str:
+    """A component name on an advisory page: a link to its plugin page, or
+    plain text when CAMP does not list the plugin and there is no page to
+    link to (camp-tools#100)."""
+    if listed:
+        return (f'<a class="mono" href="/plugin/{escape(component)}.html">'
+                f'{escape(component)}</a>')
+    return f'<span class="mono">{escape(component)}</span>'
+
+
+def _advisory_page(advisory: dict, listed: bool) -> str:
     """Standalone permalink page for one advisory — the target of the link
-    `camp composer` publishes in security-advisories.json."""
+    `camp composer` publishes in security-advisories.json. `listed` says
+    whether the component has a plugin page on this site."""
     component = advisory["component"]
     fixed = advisory.get("fixed-in")
     withdrawal = kind_of(advisory) == "withdrawal"
     rows = [
         ("Kind", "Withdrawal" if withdrawal else "Security advisory"),
-        ("Component", f'<a class="mono" href="/plugin/{escape(component)}.html">'
-                      f'{escape(component)}</a>'),
+        ("Component", _advisory_component(component, listed)),
     ]
     if not withdrawal:
         rows.append(("Severity", escape(advisory["severity"].upper())))
@@ -2326,6 +2336,11 @@ def _advisory_page(advisory: dict) -> str:
     facts = '<div class="kv">' + "".join(
         f'<div class="kvrow"><span class="fk">{name}</span>'
         f'<span>{value}</span></div>' for name, value in rows) + '</div>'
+    # True of a plugin that never had an entry and of a delisted one alike,
+    # so the sentence claims nothing about what CAMP once published.
+    unlisted = "" if listed else (
+        '<p class="attrib">CAMP does not list this plugin. The advisory '
+        'applies to any site that has it installed.</p>')
     what = (f"CAMP withdrawal of a {component} release" if withdrawal
             else f"CAMP security advisory for {component}")
     return _page(
@@ -2334,7 +2349,7 @@ def _advisory_page(advisory: dict) -> str:
         f'<p class="mono" style="margin-top:24px">{escape(advisory["id"])}</p>'
         f'<h1 style="font-family:var(--serif);color:var(--ink)">'
         f'{escape(advisory["title"])}</h1>'
-        f'{facts}'
+        f'{facts}{unlisted}'
         f'<h2 class="sect">Details</h2>'
         f'<p style="max-width:70ch;line-height:1.6">'
         f'{escape(advisory["description"])}</p>'
@@ -2342,7 +2357,8 @@ def _advisory_page(advisory: dict) -> str:
         description=f'{what}: {advisory["title"]}')
 
 
-def _advisories_index_page(advisories: AdvisorySet) -> str:
+def _advisories_index_page(advisories: AdvisorySet,
+                           listed_components: set[str]) -> str:
     """The /advisories/ index: every published advisory, newest first,
     security advisories and withdrawals in separate sections."""
     items = [a for lst in advisories.by_component.values() for a in lst]
@@ -2355,8 +2371,9 @@ def _advisories_index_page(advisories: AdvisorySet) -> str:
                 f'{escape(a["id"])}</a>')
 
     def plugin(a: dict) -> str:
-        return (f'(<a class="mono" href="/plugin/{escape(a["component"])}.html">'
-                f'{escape(a["component"])}</a>)')
+        listed = a["component"] in listed_components
+        return (f'({_advisory_component(a["component"], listed)}'
+                f'{"" if listed else ", not listed by CAMP"})')
 
     def listing(rows: list[str]) -> str:
         return ('<ul style="margin-top:18px;line-height:2;list-style:none">'
@@ -3882,11 +3899,12 @@ def generate(index_dir: str | Path, base_url: str, out_dir: str | Path,
 
     (out / "advisories").mkdir(exist_ok=True)
     (out / "advisories" / "index.html").write_text(
-        _advisories_index_page(advisories))
+        _advisories_index_page(advisories, known_components))
     for component_advisories in advisories.by_component.values():
         for advisory in component_advisories:
             (out / "advisories" / f'{advisory["id"]}.html').write_text(
-                _advisory_page(advisory))
+                _advisory_page(advisory,
+                               advisory["component"] in known_components))
 
     badge_mod.write_badges(index_dir, out / "badge")
     if checks_dir:
