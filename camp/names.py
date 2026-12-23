@@ -17,7 +17,7 @@ from pathlib import Path
 import yaml
 
 from . import directorymap, plugintypes, standardplugins
-from .advisory import AdvisorySet
+from .advisory import AdvisorySet, kind_of
 from .moodleversions import BRANCHES
 
 
@@ -90,8 +90,17 @@ def name_report(index_dir: str | Path, component: str) -> list[tuple[str, str]]:
 
     advisories = AdvisorySet.load(index).for_component(component)
     if advisories:
-        facts.append(("advisories", f"{len(advisories)} security "
-                      f"advisor{'y' if len(advisories) == 1 else 'ies'} on record"))
+        # A withdrawal is not a vulnerability report (camp-tools#98): the
+        # two are counted apart.
+        withdrawals = sum(1 for a in advisories if kind_of(a) == "withdrawal")
+        security = len(advisories) - withdrawals
+        counts = []
+        if security:
+            counts.append(f"{security} security "
+                          f"advisor{'y' if security == 1 else 'ies'}")
+        if withdrawals:
+            counts.append(f"{withdrawals} withdrawal{'' if withdrawals == 1 else 's'}")
+        facts.append(("advisories", f"{' and '.join(counts)} on record"))
 
     prefix = component.partition("_")[0]
     if prefix not in plugintypes.known_prefixes(established):

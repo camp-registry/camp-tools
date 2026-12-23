@@ -29,3 +29,18 @@ def test_scaffold_default_is_not_a_withdrawal(tmp_path):
     doc = yaml.safe_load(next((tmp_path / "advisories").glob("*.yml")).read_text())
     assert doc["revoke"] is False
     assert "fixed-in" not in doc
+    assert doc["kind"] == "security"
+
+
+def test_scaffold_kind_withdrawal_revokes_without_being_told(tmp_path):
+    """camp-tools#98: a withdrawal always revokes, so --kind is enough."""
+    assert cli.main(["advisory", str(tmp_path), "mod_x", "--severity", "low",
+                     "--kind", "withdrawal", "--affected", "=1.0.0",
+                     "--fixed-in", "1.0.1"]) == 0
+    path = next((tmp_path / "advisories").glob("*.yml"))
+    doc = yaml.safe_load(path.read_text())
+    assert doc["kind"] == "withdrawal"
+    assert doc["revoke"] is True
+    keys = list(doc)
+    assert keys.index("component") < keys.index("kind") < keys.index("title")
+    assert validate_advisory(path) == []

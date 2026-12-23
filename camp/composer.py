@@ -7,13 +7,13 @@ Composer-managed Moodle 5.2+ sites can:
     composer require <vendor>/moodle-<component>
 
 Dist URLs point at camp's source-verified artifacts. Moodle-branch support
-and review tier are carried as extra metadata. Security advisories go out
-twice in Composer's advisory format: the whole feed as
-security-advisories.json (what tool_camp matches locally) and per package
-under p2/, which is where `composer audit` actually looks. Each record has
-a `camp` object beside Composer's keys (camp-tools#97): the range and the
-fixed version as the advisory wrote them, and the $plugin->version numbers
-of the affected and fixed ledger releases.
+and review tier are carried as extra metadata. Advisories go out twice in
+Composer's advisory format: the whole feed as security-advisories.json
+(what tool_camp matches locally) and per package under p2/, which is where
+`composer audit` actually looks. Each record has a `camp` object beside
+Composer's keys (camp-tools#97): the kind, the range and the fixed version
+as the advisory wrote them, and the $plugin->version numbers of the
+affected and fixed ledger releases.
 """
 
 from __future__ import annotations
@@ -100,7 +100,7 @@ def package_definition(entry: dict, base_url: str,
                        artifacts_base: str | None = None,
                        skipped: list[str] | None = None) -> tuple[str, dict]:
     """(package name, {version: definition}) for one index entry. Versions
-    revoked by a security advisory (RFC §5.3) are omitted from installation
+    revoked by an advisory (RFC §5.3) are omitted from installation
     metadata; the release ledger and archive are untouched. Versions Composer
     cannot parse are omitted too and reported via `skipped`."""
     component = entry["component"]
@@ -305,10 +305,10 @@ def package_metadata(document: dict, advisories_doc: dict) -> dict[str, dict]:
 
 
 def generate_advisories(index_dir: str | Path, base_url: str) -> dict:
-    """Security advisories in Packagist-compatible shape, so `composer
-    audit` surfaces them for installed packages (RFC §6.1). Composer's keys
-    are as they always were; `camp` is the registry's own addition for
-    Moodle clients (see advisory.feed_facts) and Composer passes over it."""
+    """Advisories in Packagist-compatible shape, so `composer audit`
+    surfaces them for installed packages (RFC §6.1). Composer's keys are
+    as they always were; `camp` is the registry's own addition for Moodle
+    clients (see advisory.feed_facts) and Composer passes over it."""
     advisories = AdvisorySet.load(index_dir)
     entries_by_component = {}
     for entry_path in sorted(Path(index_dir).glob("plugins/*/*.yml")):

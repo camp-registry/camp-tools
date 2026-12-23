@@ -2,7 +2,7 @@
 
 import yaml
 
-from camp.advisory import (AdvisorySet, feed_facts, next_id,
+from camp.advisory import (AdvisorySet, feed_facts, kind_of, next_id,
                            validate_advisory, version_matches)
 from camp.composer import generate as composer_generate
 from camp.site import generate as site_generate
@@ -65,14 +65,52 @@ def test_advisory_unknown_component_fails(index_dir):
     assert any("not in the index" in p for p in problems)
 
 
+# --- kind (camp-tools#98) ---------------------------------------------------
+
+def test_kind_defaults_to_security():
+    assert kind_of({}) == "security"
+    assert kind_of({"kind": "withdrawal"}) == "withdrawal"
+
+
+def test_withdrawal_validates_and_must_revoke(index_dir):
+    path = _write_advisory(index_dir, revoke=True, kind="withdrawal")
+    assert validate_advisory(path, index_dir=index_dir) == []
+
+    path = _write_advisory(index_dir, revoke=False, kind="withdrawal")
+    assert validate_advisory(path, index_dir=index_dir) == [
+        "a withdrawal takes its versions out of installation: set revoke: true"]
+
+
+def test_security_advisory_may_revoke_or_not(index_dir):
+    for revoke in (True, False):
+        path = _write_advisory(index_dir, revoke=revoke, kind="security")
+        assert validate_advisory(path, index_dir=index_dir) == []
+
+
+def test_unknown_kind_fails_the_schema(index_dir):
+    path = _write_advisory(index_dir, kind="recall")
+    (problem,) = validate_advisory(path, index_dir=index_dir)
+    assert problem.startswith("kind: 'recall' is not one of")
+
+
+def test_withdrawal_revokes_like_any_revoking_advisory(index_dir):
+    """The kind is wording. What leaves the installation channels is
+    decided by revoke alone."""
+    _write_advisory(index_dir, revoke=True, kind="withdrawal")
+    assert AdvisorySet.load(index_dir).is_revoked("mod_example", "1.0.0")
+    assert "tester/moodle-mod_example" not in \
+        composer_generate(index_dir, "https://repo.test")["packages"]
+
+
 # --- the feed's camp object (camp-tools#97) ---------------------------------
 
 def test_feed_facts_carry_the_range_as_written_and_the_ledger_numbers():
     releases = [{"version": "v5.2-r2", "moodle-version": 2026072500},
                 {"version": "v5.2-r1 (Build: 2026033101)", "moodle-version": 2026033101}]
     advisory = {"affected-versions": "=v5.2-r1", "fixed-in": "v5.2-r2",
-                "revoke": True}
+                "revoke": True, "kind": "withdrawal"}
     assert feed_facts(advisory, releases) == {
+        "kind": "withdrawal",
         "affected-versions": "=v5.2-r1",
         "affected-moodle-versions": [2026033101],
         "revoked": True,
@@ -101,7 +139,7 @@ def test_feed_facts_without_a_fixed_version_or_without_it_in_the_ledger():
     releases = [{"version": "1.0.0", "moodle-version": 2026011500}]
     facts = feed_facts({"affected-versions": "<=1.0.0"}, releases)
     assert "fixed-in" not in facts and "fixed-moodle-version" not in facts
-    assert facts["revoked"] is False
+    assert facts["revoked"] is False and facts["kind"] == "security"
 
     # fixed upstream in a release the registry never published
     facts = feed_facts({"affected-versions": "<=1.0.0", "fixed-in": "1.1.0"}, releases)
@@ -132,6 +170,7 @@ def test_feed_keeps_composers_keys_and_adds_the_camp_object(index_dir):
                            "sources", "camp"}
     assert record["affectedVersions"] == "=v1.0-patch1"     # for Composer
     assert record["camp"] == {
+        "kind": "security",
         "affected-versions": "=v1.0-r1",                   # as the record wrote it
         "affected-moodle-versions": [2026011500],
         "revoked": False,

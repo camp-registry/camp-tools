@@ -1114,6 +1114,33 @@ def test_name_report_aggregates_authorities(tmp_path):
     assert names.name_report(index, "local_definitely_free_name_xyz") == []
 
 
+def test_name_report_counts_withdrawals_apart_from_security_advisories(tmp_path):
+    """camp-tools#98: a withdrawal is not a vulnerability report. The
+    advisories may be all the registry knows of a name."""
+    from camp import names
+    index = tmp_path / "index"
+    (index / "advisories").mkdir(parents=True)
+
+    def advisory(number, component, **extra):
+        doc = {"id": f"CAMP-2026-{number:04d}", "component": component,
+               "title": "t", "severity": "low", "affected-versions": "=1.0",
+               "published": "2026-07-27T00:00:00Z", "description": "d", **extra}
+        (index / "advisories" / f"{doc['id']}.yml").write_text(yaml.safe_dump(doc))
+
+    advisory(1, "block_unlisted")
+    assert dict(names.name_report(index, "block_unlisted")) == {
+        "advisories": "1 security advisory on record"}
+
+    advisory(2, "block_unlisted", kind="withdrawal", revoke=True)
+    advisory(3, "block_unlisted", kind="withdrawal", revoke=True)
+    assert dict(names.name_report(index, "block_unlisted"))["advisories"] == \
+        "1 security advisory and 2 withdrawals on record"
+
+    advisory(4, "block_other", kind="withdrawal", revoke=True)
+    assert dict(names.name_report(index, "block_other"))["advisories"] == \
+        "1 withdrawal on record"
+
+
 def test_names_dataset_and_site_pages(index_dir, tmp_path):
     from camp import names
     from camp.site import generate

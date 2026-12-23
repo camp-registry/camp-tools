@@ -698,19 +698,22 @@ def _cmd_advisory_new(args: argparse.Namespace) -> int:
     out_path = Path(args.index_dir) / ADVISORIES_RELPATH / f"{advisory_id}.yml"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     now = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    kind = getattr(args, "kind", None) or "security"
     scaffold = {
         "id": advisory_id,
         "component": args.component,
+        "kind": kind,
         "title": args.title or "TODO: one-line summary",
         "severity": args.severity,
         "affected-versions": args.affected or "<0.0.1",
     }
     # Withdrawals (RFC §5.3, AUTHORS.md "Withdrawing a version") set both
     # from the command line so the operator edits only the description
-    # (camp-tools#58). Key order follows the advisory schema.
+    # (camp-tools#58). Key order follows the advisory schema. A withdrawal
+    # always revokes (camp-tools#98).
     if getattr(args, "fixed_in", None):
         scaffold["fixed-in"] = args.fixed_in
-    scaffold["revoke"] = bool(getattr(args, "revoke", False))
+    scaffold["revoke"] = bool(getattr(args, "revoke", False)) or kind == "withdrawal"
     scaffold["published"] = now
     scaffold["description"] = "TODO: impact and what administrators should do.\n"
     with open(out_path, "w") as f:
@@ -1386,9 +1389,13 @@ def main(argv: list[str] | None = None) -> int:
                         "(camp-tools#68); pure-core components stay refused")
     p.set_defaults(func=_cmd_scan)
 
-    p = sub.add_parser("advisory", help="scaffold a security advisory (RFC §5.3)")
+    p = sub.add_parser("advisory", help="scaffold an advisory (RFC §5.3)")
     p.add_argument("index_dir")
     p.add_argument("component")
+    p.add_argument("--kind", choices=["security", "withdrawal"], default="security",
+                   help="security: a vulnerability in the plugin's code (the "
+                        "default). withdrawal: a release taken out of "
+                        "installation for another reason; implies --revoke")
     p.add_argument("--severity", choices=["low", "medium", "high", "critical"], required=True)
     p.add_argument("--title")
     p.add_argument("--affected", help='constraint, e.g. ">=1.0,<1.4.2"')

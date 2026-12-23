@@ -15,6 +15,11 @@ Downstream effects, all mechanical:
   - the release ledger is never touched: revocation removes a version from
     *installation channels*, the archive and history stay intact.
 
+An advisory has a kind (camp-tools#98): `security` describes a
+vulnerability in the plugin's code, `withdrawal` takes a release out of
+installation for another stated reason. The kind changes how an advisory
+is worded, never who is told about it.
+
 Version matching implements the subset of Composer constraint syntax the
 schema allows: comma-separated AND of >=, <=, >, <, = against dotted
 numeric versions (non-numeric suffixes are compared as strings, which is
@@ -35,6 +40,12 @@ from .validate import ValidationError  # noqa: F401  (re-exported for callers)
 
 ADVISORIES_RELPATH = "advisories"
 _OP_RE = re.compile(r"^(>=|<=|>|<|=)(.+)$")
+
+
+def kind_of(advisory: dict) -> str:
+    """`security` or `withdrawal`. A record without the field is a security
+    advisory: every record written before camp-tools#98 was."""
+    return advisory.get("kind", "security")
 
 
 def release_version(release: dict) -> str:
@@ -85,6 +96,7 @@ def feed_facts(advisory: dict, releases: list[dict]) -> dict:
                        if version_matches(release_version(release),
                                           advisory["affected-versions"])})
     facts: dict = {
+        "kind": kind_of(advisory),
         "affected-versions": advisory["affected-versions"],
         "affected-moodle-versions": affected,
         "revoked": bool(advisory.get("revoke")),
@@ -160,6 +172,10 @@ def validate_advisory(path: str | Path, index_dir: str | Path | None = None) -> 
         version_matches("1.0.0", advisory["affected-versions"])
     except ValueError as exc:
         problems.append(str(exc))
+
+    if kind_of(advisory) == "withdrawal" and not advisory.get("revoke"):
+        problems.append("a withdrawal takes its versions out of installation: "
+                        "set revoke: true")
 
     if index_dir is not None:
         component = advisory["component"]

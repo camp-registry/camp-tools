@@ -33,7 +33,7 @@ from pathlib import Path
 import yaml
 
 from . import __version__ as TOOLS_VERSION
-from .advisory import AdvisorySet, version_matches
+from .advisory import AdvisorySet, kind_of, version_matches
 from . import badge as badge_mod
 from . import checks as checks_mod
 from . import reviews as reviews_mod
@@ -543,6 +543,7 @@ footer .build{display:block;margin-top:4px}
 .adv.sev-medium{border-left-color:var(--amber)}
 .adv.sev-high{border-left-color:var(--red)}
 .adv.sev-critical{border-left-color:var(--red);background:var(--crit-bg)}
+.adv.kind-withdrawal{border-left-color:var(--muted)}
 a.adv{display:block;text-decoration:none;cursor:pointer}
 a.adv:hover b,a.adv:focus-visible b{text-decoration:underline}
 .adv .id{font-family:var(--mono);font-size:0.75rem;color:var(--faint-label);display:block;
@@ -2276,14 +2277,20 @@ def _advisory_cards(items: list[dict]) -> str:
     cards = []
     for advisory in sorted(items, key=lambda a: a["id"], reverse=True):
         fixed = advisory.get("fixed-in")
-        status = f"fixed in {escape(fixed)}" if fixed else "no fixed version"
+        if kind_of(advisory) == "withdrawal":
+            css, label = "kind-withdrawal", "WITHDRAWN"
+            status = (f"superseded by {escape(fixed)}" if fixed
+                      else "no superseding version")
+        else:
+            css = f'sev-{escape(advisory["severity"])}'
+            label = escape(advisory["severity"].upper())
+            status = f"fixed in {escape(fixed)}" if fixed else "no fixed version"
         if advisory.get("revoke"):
             status += " · affected versions revoked from installation"
         cards.append(
-            f'<a class="adv open sev-{escape(advisory["severity"])}" '
+            f'<a class="adv open {css}" '
             f'href="/advisories/{escape(advisory["id"])}.html">'
-            f'<b>{escape(advisory["severity"].upper())}: '
-            f'{escape(advisory["title"])}</b>'
+            f'<b>{label}: {escape(advisory["title"])}</b>'
             f'<span class="id">{escape(advisory["id"])} · affects '
             f'{escape(advisory["affected-versions"])} · {status}</span></a>')
     return "\n".join(cards)
@@ -2294,14 +2301,20 @@ def _advisory_page(advisory: dict) -> str:
     `camp composer` publishes in security-advisories.json."""
     component = advisory["component"]
     fixed = advisory.get("fixed-in")
+    withdrawal = kind_of(advisory) == "withdrawal"
     rows = [
+        ("Kind", "Withdrawal" if withdrawal else "Security advisory"),
         ("Component", f'<a class="mono" href="/plugin/{escape(component)}.html">'
                       f'{escape(component)}</a>'),
-        ("Severity", escape(advisory["severity"].upper())),
+    ]
+    if not withdrawal:
+        rows.append(("Severity", escape(advisory["severity"].upper())))
+    rows += [
         ("Affected versions", f'<span class="mono">'
                               f'{escape(advisory["affected-versions"])}</span>'),
-        ("Fixed in", f'<span class="mono">{escape(fixed)}</span>' if fixed
-                     else "no fixed version"),
+        ("Superseded by" if withdrawal else "Fixed in",
+         f'<span class="mono">{escape(fixed)}</span>' if fixed
+         else "none" if withdrawal else "no fixed version"),
         ("Published", escape(str(advisory["published"]))),
     ]
     if advisory.get("cve"):
@@ -2320,6 +2333,8 @@ def _advisory_page(advisory: dict) -> str:
     facts = '<div class="kv">' + "".join(
         f'<div class="kvrow"><span class="fk">{name}</span>'
         f'<span>{value}</span></div>' for name, value in rows) + '</div>'
+    what = (f"CAMP withdrawal of a {component} release" if withdrawal
+            else f"CAMP security advisory for {component}")
     return _page(
         f'{advisory["id"]} — CAMP',
         f'{_header()}<div class="narrow"><main id="main-content" tabindex="-1">'
@@ -2331,32 +2346,56 @@ def _advisory_page(advisory: dict) -> str:
         f'<p style="max-width:70ch;line-height:1.6">'
         f'{escape(advisory["description"])}</p>'
         f'</main>{_footer(wrap=False)}</div>',
-        description=f'CAMP security advisory for {component}: '
-                    f'{advisory["title"]}')
+        description=f'{what}: {advisory["title"]}')
 
 
 def _advisories_index_page(advisories: AdvisorySet) -> str:
-    """The /advisories/ index: every published advisory, newest first."""
+    """The /advisories/ index: every published advisory, newest first,
+    security advisories and withdrawals in separate sections."""
     items = [a for lst in advisories.by_component.values() for a in lst]
     items.sort(key=lambda a: a["id"], reverse=True)
+    security = [a for a in items if kind_of(a) != "withdrawal"]
+    withdrawals = [a for a in items if kind_of(a) == "withdrawal"]
+
+    def id_link(a: dict) -> str:
+        return (f'<a class="mono" href="/advisories/{escape(a["id"])}.html">'
+                f'{escape(a["id"])}</a>')
+
+    def plugin(a: dict) -> str:
+        return (f'(<a class="mono" href="/plugin/{escape(a["component"])}.html">'
+                f'{escape(a["component"])}</a>)')
+
+    def listing(rows: list[str]) -> str:
+        return ('<ul style="margin-top:18px;line-height:2;list-style:none">'
+                + "".join(f'<li>{row}</li>' for row in rows) + '</ul>')
+
     if items:
-        rows = "".join(
-            f'<li><a class="mono" href="/advisories/{escape(a["id"])}.html">'
-            f'{escape(a["id"])}</a> — {escape(a["severity"].upper())}: '
-            f'{escape(a["title"])} '
-            f'(<a class="mono" href="/plugin/{escape(a["component"])}.html">'
-            f'{escape(a["component"])}</a>)</li>' for a in items)
-        body = f'<ul style="margin-top:18px;line-height:2;list-style:none">{rows}</ul>'
+        body = '<h2 class="sect">Security advisories</h2>'
+        if security:
+            body += listing([
+                f'{id_link(a)} — {escape(a["severity"].upper())}: '
+                f'{escape(a["title"])} {plugin(a)}' for a in security])
+        else:
+            body += ('<p style="margin-top:18px">No security advisories have '
+                     'been published.</p>')
+        if withdrawals:
+            body += ('<h2 class="sect">Withdrawals</h2>'
+                     '<p style="margin-top:18px">A withdrawal takes a release '
+                     'out of installation for a reason other than a '
+                     'vulnerability, for example a defective release or a '
+                     'defective publication record.</p>')
+            body += listing([f'{id_link(a)} {escape(a["title"])} {plugin(a)}'
+                             for a in withdrawals])
     else:
         body = '<p style="margin-top:18px">No advisories have been published.</p>'
     return _page(
-        "Security advisories — CAMP",
+        "Advisories — CAMP",
         f'{_header()}<div class="narrow"><main id="main-content" tabindex="-1">'
         f'<h1 style="font-family:var(--serif);color:var(--ink)">'
-        f'Security advisories</h1>{body}'
+        f'Advisories</h1>{body}'
         f'</main>{_footer(wrap=False)}</div>',
-        description="Published security advisories for plugins in the CAMP "
-                    "registry.")
+        description="Published advisories for plugins in the CAMP registry: "
+                    "security advisories and withdrawn releases.")
 
 
 def _fg_for(color: str) -> str:
@@ -2831,6 +2870,7 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
         past_links = ", ".join(
             f'<a href="/advisories/{escape(a["id"])}.html">'
             f'{escape(a["id"])}</a>'
+            + (" (withdrawal)" if kind_of(a) == "withdrawal" else "")
             for a in sorted(past, key=lambda a: a["id"], reverse=True))
         if active:
             body = _advisory_cards(active)
@@ -2842,7 +2882,10 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
                     f'({escape(latest_v_plain)}) is not affected by any '
                     f'published advisory.</b>'
                     f'<span class="id">Past advisories: {past_links}</span></div>')
-        advisory_html = (f'<h2 class="sect" id="advisories">Security advisories</h2>'
+        heading = ("Advisories" if any(kind_of(a) == "withdrawal"
+                                       for a in advisory_items)
+                   else "Security advisories")
+        advisory_html = (f'<h2 class="sect" id="advisories">{heading}</h2>'
                          f'{body}')
 
     # ---- project facts: one full-width row per field -----------------------
