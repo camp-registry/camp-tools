@@ -215,6 +215,20 @@
             "description": "Inter-plugin dependencies observed from $plugin->dependencies in version.php at the tagged commit. Core enforces the declaration at install time, so it is accurate in a way optional metadata is not. Absent when the release declares none.",
             "$ref": "#/$defs/dependencies"
           },
+          "build": {
+            "description": "How the registry built this release's ZIP beyond the tagged tree. Absent for the plain build: the tagged tree and nothing else. `composer` is the Composer version the registry installed vendor/ with, from the tag's composer.lock, because the release's .camp/listing.yml says `build: composer`. Every later rebuild of the release uses the recorded build.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "composer"
+            ],
+            "properties": {
+              "composer": {
+                "type": "string",
+                "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+              }
+            }
+          },
           "zip-sha256": {
             "description": "SHA-256 of the canonical distribution ZIP built deterministically from the tagged commit (see tools/camp/build.py for the canonical form).",
             "type": "string",

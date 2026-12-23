@@ -228,9 +228,9 @@ def test_verify_base_rebuilds_only_new_releases(plugin_repo, entry_path, monkeyp
     base_path = _append_release(plugin_repo, entry_path)
     built = []
 
-    def spy(repo, tag, component):
+    def spy(repo, tag, component, build=None):
         built.append(tag)
-        return build_zip(repo, tag, component)
+        return build_zip(repo, tag, component, build=build)
 
     monkeypatch.setattr(verify, "build_zip", spy)
     argv = ["verify", str(entry_path), "--source", str(plugin_repo), "--base"]

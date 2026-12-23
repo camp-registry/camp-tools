@@ -1176,6 +1176,8 @@ document.addEventListener('DOMContentLoaded', function(){
     set('compat', r.lo === r.hi ? vl(r.lo) : vl(r.lo) + ' – ' + vl(r.hi));
     set('vd-tag', r.tag); set('vd-commit', r.commit);
     set('vd-date', r.date); set('vd-sha', r.sha);
+    var vb = document.getElementById('vd-build');
+    if (vb){ vb.hidden = !r.b; if (r.b) set('vd-composer', r.b); }
     // Composer command: pinned when the chosen version is not the newest
     // (composer would otherwise resolve to the newest regardless of the
     // site's Moodle branch).
@@ -1802,6 +1804,8 @@ def plugins_dataset(entries: list[tuple[dict, dict]], base_url: str,
                 "download": _zip_url(artifacts_base, component, version),
                 "zip-sha256": release["zip-sha256"],
             }
+            if release.get("build"):
+                record["build"] = release["build"]
             if release.get("php-min"):
                 record["php-min"] = release["php-min"]
             releases.append(record)
@@ -2529,6 +2533,9 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
                 # pre-release marking (camp-tools#67): the picker skips
                 # these unless the reader opts in
                 "m": _maturity.of_release(r),
+                # Composer version when the registry installed vendor/
+                # from the tag's composer.lock (camp-tools#93), else ""
+                "b": (r.get("build") or {}).get("composer", ""),
                 "lbl": _maturity.label(r, entry["releases"]),
             }
             vcheck = checks_mod.for_version(check_doc, version.lstrip("v"))
@@ -2619,6 +2626,12 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
         prerel_toggle = ('<label class="prerel"><input type="checkbox" id="prerel"> '
                          'Include pre-releases (alpha, beta, rc)</label>'
                          if has_prerelease else "")
+        latest_composer = (latest.get("build") or {}).get("composer", "")
+        build_line = (
+            f'\n          <p id="vd-build"{"" if latest_composer else " hidden"}>'
+            f'with vendor/ installed by CAMP from the tag\'s composer.lock, using '
+            f'Composer <span id="vd-composer">{escape(latest_composer)}</span></p>'
+            if any(row.get("b") for row in releases_data) else "")
         install = f"""
   <h2 class="visually-hidden">Download and compatibility</h2>
   <div class="install-card">
@@ -2634,7 +2647,7 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
           <span id="vd-tag">{escape(latest["tag"])}</span> · commit
           <span id="vd-commit">{latest["commit"][:12]}</span></p></div>
         <div class="lstep"><h3>Rebuilt deterministically from that tag</h3>
-          <p>canonical ZIP, byte-identical on every rebuild</p></div>
+          <p>canonical ZIP, byte-identical on every rebuild</p>{build_line}</div>
         <div class="lstep"><h3>Artifact hash recorded in the public index</h3>
           <p>sha256 <span id="vd-sha">{latest["zip-sha256"]}</span></p></div>
         <div class="lstep planned"><h3>Release signed · trusted publishing</h3>

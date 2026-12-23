@@ -139,7 +139,8 @@ def deposit(index_dir: str | Path, store, log=print) -> ArchiveResult:
             for entry, release, key in items:
                 try:
                     ensure_commit(repo, release["commit"])
-                    artifact = build_zip(repo, release["commit"], entry["component"])
+                    artifact = build_zip(repo, release["commit"], entry["component"],
+                                         build=release.get("build"))
                 except BuildError as exc:
                     result.problems.append(f"{key}: build failed: {exc}")
                     continue

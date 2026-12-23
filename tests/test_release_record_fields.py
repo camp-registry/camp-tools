@@ -13,7 +13,7 @@ from camp.validate import _schema
 # Keep identical to RECORD_KEYS in camp-publisher src/release.js.
 PUBLISHER_KEEPS = [
     "version", "tag", "commit", "moodle-version", "supported-moodle",
-    "supported-range", "maturity", "php-min", "dependencies",
+    "supported-range", "maturity", "php-min", "dependencies", "build",
     "zip-sha256", "listing-sha256", "published", "released",
 ]
 

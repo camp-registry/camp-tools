@@ -45,6 +45,13 @@
         ]
       }
     },
+    "build": {
+      "description": "Ask the registry to build more than the tagged tree. `composer`: the tag has composer.json and composer.lock and no vendor/, and the registry installs the locked runtime libraries into vendor/ when it builds the release ZIP. Omit it for a tag that is already the complete plugin.",
+      "type": "string",
+      "enum": [
+        "composer"
+      ]
+    },
     "category": {
       "description": "Browsing category on the website (free-form for now; a controlled vocabulary is an open question for the website phase).",
       "type": "string",

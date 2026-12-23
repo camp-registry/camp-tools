@@ -35,6 +35,7 @@ from xml.etree import ElementTree
 
 from .build import (BuildError, build_zip, file_bytes_at_commit, plugin_folder,
                     resolve_tag)
+from .composerbuild import declared_build
 from .validate import load_entry, validate_listing_bytes
 
 LISTING_PATH = ".camp/listing.yml"
@@ -174,8 +175,18 @@ def verify_entry(entry_path: str | Path, source_override: str | None = None,
                     "already published — archived artifact stands, not rebuilt")
                 continue
 
+            recorded = release.get("build")
+            if bool(declared_build(repo, commit)) != bool(recorded):
+                result.ok = False
+                result.problems.append(
+                    f"{LISTING_PATH} at {commit[:12]} "
+                    + ("asks for a Composer build (build: composer) but the record has no build field"
+                       if not recorded else
+                       "does not ask for a Composer build but the record has a build field"))
+                continue
+
             try:
-                artifact = build_zip(repo, release["tag"], component)
+                artifact = build_zip(repo, release["tag"], component, build=recorded)
             except BuildError as exc:
                 result.ok = False
                 result.problems.append(f"build failed: {exc}")

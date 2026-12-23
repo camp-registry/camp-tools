@@ -75,7 +75,8 @@ def materialize(index_dir: str | Path, out_dir: str | Path) -> MaterializeResult
                 continue
             for release, dest in pending:
                 try:
-                    artifact = build_zip(repo, release["tag"], component)
+                    artifact = build_zip(repo, release["tag"], component,
+                                         build=release.get("build"))
                 except BuildError as exc:
                     result.problems.append(f"{component} {release['version']}: {exc}")
                     continue

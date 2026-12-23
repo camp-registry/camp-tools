@@ -126,10 +126,15 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
-    artifact = build_mod.build_zip(args.repo, args.tag, args.component)
+    from .composerbuild import declared_build
+    build = declared_build(args.repo, build_mod.resolve_tag(args.repo, args.tag))
+    artifact = build_mod.build_zip(args.repo, args.tag, args.component, build=build)
     out = args.out or f"{args.component}-{args.tag}.zip"
     Path(out).write_bytes(artifact.data)
     print(f"{out}  {artifact.file_count} files  commit {artifact.commit[:12]}")
+    if build:
+        print(f"vendor/  {artifact.vendor_files} files installed from composer.lock "
+              f"(Composer {build['composer']})")
     print(f"sha256 {artifact.sha256}")
     return 0
 
@@ -222,7 +227,11 @@ def _cmd_release(args: argparse.Namespace) -> int:
                   file=sys.stderr)
             return 1
 
-        artifact = build_mod.build_zip(repo, args.tag, component)
+        # The listing at the tag says how the release is built; the record
+        # keeps that, so every later rebuild is the same build.
+        from .composerbuild import declared_build
+        release_build = declared_build(repo, build_mod.resolve_tag(repo, args.tag))
+        artifact = build_mod.build_zip(repo, args.tag, component, build=release_build)
         release_field = _version_php_field(repo, artifact.commit, "release") or args.tag.lstrip("v")
         version = release_field.split(" ")[0]
         moodle_version = _version_php_field(repo, artifact.commit, "version")
@@ -296,6 +305,8 @@ def _cmd_release(args: argparse.Namespace) -> int:
         record["supported-range"] = declared_range
     if declared_maturity:
         record["maturity"] = declared_maturity
+    if release_build:
+        record["build"] = release_build
     record |= {
         "zip-sha256": artifact.sha256,
         "published": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -463,7 +474,8 @@ def _cmd_scan_malware(args: argparse.Namespace) -> int:
             repo = args.source or str(Path(tmp) / "source")
             if not args.source:
                 subprocess.run(["git", "clone", "--quiet", entry["source"], repo], check=True)
-            artifact = build_mod.build_zip(repo, release["tag"], entry["component"])
+            artifact = build_mod.build_zip(repo, release["tag"], entry["component"],
+                                           build=release.get("build"))
             zip_path = Path(tmp) / "artifact.zip"
             zip_path.write_bytes(artifact.data)
             result = scan(zip_path, entry["component"], release["zip-sha256"])

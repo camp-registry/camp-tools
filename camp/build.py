@@ -117,10 +117,19 @@ class BuiltArtifact:
     sha256: str
     commit: str
     file_count: int
+    # Files added under vendor/ by the registry's Composer build; 0 for a
+    # plain build from the tag.
+    vendor_files: int = 0
 
 
-def build_zip(repo: str, tag: str, component: str) -> BuiltArtifact:
-    """Build the canonical distribution ZIP for `component` at `tag`."""
+def build_zip(repo: str, tag: str, component: str,
+              build: dict | None = None) -> BuiltArtifact:
+    """Build the canonical distribution ZIP for `component` at `tag`.
+
+    `build` is a release record's `build` field. None is the plain build:
+    the tagged tree and nothing else. `{"composer": <version>}` also adds
+    vendor/, installed by the registry from the tag's composer.lock
+    (composerbuild.py)."""
     commit = resolve_tag(repo, tag)
     ts = commit_timestamp(repo, commit)
     date_time = time.gmtime(ts)[:6]
@@ -162,6 +171,13 @@ def build_zip(repo: str, tag: str, component: str) -> BuiltArtifact:
     if "version.php" not in entries:
         raise BuildError("source tree has no version.php at its root; not a Moodle plugin?")
 
+    vendor_files = 0
+    if build:
+        from .composerbuild import vendor_entries
+        vendor = vendor_entries(entries, build)
+        entries.update(vendor)
+        vendor_files = len(vendor)
+
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
         for name in sorted(entries):
@@ -179,6 +195,7 @@ def build_zip(repo: str, tag: str, component: str) -> BuiltArtifact:
         sha256=hashlib.sha256(data).hexdigest(),
         commit=commit,
         file_count=len(entries),
+        vendor_files=vendor_files,
     )
 
 
