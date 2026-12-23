@@ -373,3 +373,53 @@ def test_a_listing_file_that_is_not_a_mapping_is_no_listing(index_dir, tmp_path)
     (listings / "mod_example.yml").write_text("- just\n- a list\n")
     _, versions = _only_version(index_dir, listings_dir=listings)
     assert "name" not in versions["1.0.0"]["extra"]["camp"]
+
+
+# --- every version revoked (camp-tools#103) --------------------------------
+
+def _advisory(index_dir, **fields):
+    advisories = index_dir / "advisories"
+    advisories.mkdir(exist_ok=True)
+    record = {"id": "CAMP-2026-0001", "component": "mod_example",
+              "title": "Release withdrawn", "severity": "low",
+              "affected-versions": "<=1.0.0", "revoke": True,
+              "published": "2026-08-01T00:00:00Z", "description": "test", **fields}
+    (advisories / f"{record['id']}.yml").write_text(yaml.safe_dump(record))
+
+
+def test_fully_revoked_package_keeps_its_name_and_its_advisories(index_dir):
+    """Composer reads a package's advisories from its p2 file, and only for
+    a name in available-packages. Without both, a site that locked the
+    version before the withdrawal is told nothing by `composer audit`."""
+    name = "tester/moodle-mod_example"
+    _advisory(index_dir, kind="withdrawal")
+    doc = generate(index_dir, "https://repo.test")
+    assert doc["packages"] == {}                    # nothing to install
+    assert doc["available-packages"] == [name]
+    advisories_doc = generate_advisories(index_dir, "https://repo.test")
+    files = package_metadata(doc, advisories_doc)
+    assert files == {f"p2/{name}.json": {
+        "packages": {name: []},
+        "security-advisories": advisories_doc["advisories"][name]}}
+    assert [a["advisoryId"] for a in advisories_doc["advisories"][name]] == ["CAMP-2026-0001"]
+
+
+def test_write_puts_the_p2_file_of_a_fully_revoked_package_on_disk(index_dir, tmp_path):
+    _advisory(index_dir)
+    out = tmp_path / "dist" / "packages.json"
+    assert write(index_dir, "https://repo.test", out) == 0     # packages written
+    p2 = json.loads((out.parent / "p2" / "tester" / "moodle-mod_example.json").read_text())
+    assert p2["packages"] == {"tester/moodle-mod_example": []}
+    assert [a["advisoryId"] for a in p2["security-advisories"]] == ["CAMP-2026-0001"]
+
+
+def test_a_package_never_served_is_not_listed_for_its_advisory(index_dir, entry_path):
+    """Below Tier 2 nothing was ever in packages.json, so no Composer site
+    has the package from here: its advisory stays in the whole feed only."""
+    entry = yaml.safe_load(entry_path.read_text())
+    entry["tier"] = 1
+    entry_path.write_text(yaml.safe_dump(entry, sort_keys=False))
+    _advisory(index_dir, revoke=False)
+    doc = generate(index_dir, "https://repo.test")
+    assert doc["packages"] == {} and doc["available-packages"] == []
+    assert package_metadata(doc, generate_advisories(index_dir, "https://repo.test")) == {}

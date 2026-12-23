@@ -4,8 +4,9 @@ it from the PHP on the PATH.
 
 The feed carries things Composer did not ask for (the `camp` object on each
 advisory, camp-tools#97) and things it should show (description and homepage,
-camp-tools#99). The other tests check the files we write; these check what
-Composer does with them.
+camp-tools#99), and it lists a package that has no version left so that its
+advisories are still read (camp-tools#103). The other tests check the files
+we write; these check what Composer does with them.
 
 It needs PHP, and the network once to download composer.phar, so it runs only
 when CAMP_TEST_COMPOSER=1, as tests/test_composer_build_real.py does.
@@ -186,3 +187,26 @@ def test_audit_reports_a_withdrawn_version_that_is_gone_from_the_feed(feed, lock
     assert feed.versions() == {"1.1.0"}
 
     assert audit(locked_site) == (1, ["CAMP-2026-0002"])
+
+
+def test_audit_reports_a_package_whose_every_version_is_withdrawn(feed, entry_path, locked_site):
+    """With nothing left to install the package leaves packages.json. Its
+    name stays in available-packages and its p2/ file keeps the advisory,
+    which is where Composer looks (camp-tools#103)."""
+    # A second package, as in the registry: the repository still serves one.
+    other = yaml.safe_load(entry_path.read_text())
+    other["component"] = "mod_other"
+    (entry_path.parent / "mod_other.yml").write_text(yaml.safe_dump(other, sort_keys=False))
+    feed.add_advisory(id="CAMP-2026-0003", kind="withdrawal", revoke=True,
+                      title="All releases withdrawn", severity="low",
+                      **{"affected-versions": ">=1.0.0"})
+    feed.publish()
+    document = json.loads((feed.dist / "packages.json").read_text())
+    assert PACKAGE not in document["packages"]
+    assert PACKAGE in document["available-packages"]
+
+    assert audit(locked_site) == (1, ["CAMP-2026-0003"])
+    # Listed by name only: there is still nothing of it to install.
+    result = locked_site("update", "--no-install", "--dry-run")
+    assert result.returncode != 0
+    assert "could not be found in any version" in result.stdout + result.stderr

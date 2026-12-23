@@ -293,9 +293,15 @@ def generate(index_dir: str | Path, base_url: str,
     advisories at all under the v2 protocol, and the static alternative to
     a POST api-url is per-package metadata: `composer audit` fetches
     /p2/<name>.json for each installed package this repository lists and
-    reads its `security-advisories` (camp-tools#46)."""
+    reads its `security-advisories` (camp-tools#46).
+
+    A package whose every version is revoked has nothing left to install
+    and is not in `packages`. Its name stays in `available-packages`, or
+    Composer would never ask for its advisories and a site that locked a
+    version before the withdrawal would hear nothing (camp-tools#103)."""
     advisories = AdvisorySet.load(index_dir)
     packages: dict[str, dict] = {}
+    advisories_only: list[str] = []
     for entry_path in sorted(Path(index_dir).glob("plugins/*/*.yml")):
         entry = load_entry(entry_path)
         # 'moved' listings stay installable (published versions remain
@@ -308,6 +314,8 @@ def generate(index_dir: str | Path, base_url: str,
             listing=load_listing(listings_dir, entry["component"]))
         if versions:
             packages[name] = versions
+        elif advisories.for_component(entry["component"]):
+            advisories_only.append(name)
     if requirements:
         link_requirements(packages, plugintypes.load_established(index_dir), unlinked)
     return {
@@ -316,7 +324,7 @@ def generate(index_dir: str | Path, base_url: str,
         # its own metadata requests (MIRRORING.md) instead of sending
         # clients back to the origin.
         "metadata-url": f"/{METADATA_DIR}/%package%.json",
-        "available-packages": sorted(packages),
+        "available-packages": sorted([*packages, *advisories_only]),
         "security-advisories": {"metadata": True},
     }
 
@@ -325,9 +333,12 @@ def package_metadata(document: dict, advisories_doc: dict) -> dict[str, dict]:
     """The per-package v2 metadata files, keyed by path relative to
     packages.json: {"p2/<vendor>/moodle-<component>.json": {...}}. Each
     carries the package's versions (as a list, the v2 shape) and its
-    advisories, empty list included, so an audit never meets a 404."""
+    advisories, empty list included, so an audit never meets a 404. A
+    package with no installable version left has an empty version list
+    and its advisories (camp-tools#103)."""
     files: dict[str, dict] = {}
-    for name, versions in document["packages"].items():
+    for name in document["available-packages"]:
+        versions = document["packages"].get(name, {})
         files[f"{METADATA_DIR}/{name}.json"] = {
             "packages": {name: list(versions.values())},
             "security-advisories": advisories_doc["advisories"].get(name, []),
