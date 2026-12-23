@@ -607,7 +607,8 @@ def _cmd_ledger_check(args: argparse.Namespace) -> int:
 def _cmd_composer(args: argparse.Namespace) -> int:
     count = composer_mod.write(args.index_dir, args.base_url.rstrip("/"), args.out,
                                artifacts_base=(args.artifacts_base or "").rstrip("/") or None,
-                               requirements=not args.no_requirements)
+                               requirements=not args.no_requirements,
+                               listings_dir=args.listings)
     print(f"wrote {args.out} ({count} packages)")
     return 0
 
@@ -1216,6 +1217,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("out")
     p.add_argument("--artifacts-base", help="artifact archive base URL "
                    "(default: <base_url>/artifacts)")
+    p.add_argument("--listings", metavar="DIR",
+                   help="ingested listing manifests (camp ingest-all --out), the "
+                        "source of each package's display name and summary "
+                        "(default: the listings/ directory beside <out>, if any)")
     p.add_argument("--no-requirements", action="store_true",
                    help="do not link packages to their parent and declared "
                         "dependencies (D29 switch; the mapping is camp's, "

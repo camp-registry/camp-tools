@@ -38,10 +38,10 @@ from . import badge as badge_mod
 from . import checks as checks_mod
 from . import reviews as reviews_mod
 from .reviews import plugin_page as mdlshield_plugin_page
-from .composer import _package_name
+from .composer import _package_name, summary_of
 from . import plugintypes, standardplugins
 from . import metricsfile
-from .validate import load_entry
+from .validate import load_entry, load_listing
 
 TIER_NAMES = {
     0: 'Discovered',
@@ -1814,7 +1814,9 @@ def plugins_dataset(entries: list[tuple[dict, dict]], base_url: str,
             "component": component,
             "type": component.partition("_")[0],
             "name": listing.get("name") or None,
-            "summary": entry.get("summary") or listing.get("summary") or None,
+            # The listing's first, as on the plugin page and in
+            # packages.json (camp-tools#99).
+            "summary": summary_of(entry, listing) or None,
             "tier": entry["tier"],
             "status": entry.get("status", "active"),
             "source": entry["source"],
@@ -1836,15 +1838,6 @@ def plugins_dataset(entries: list[tuple[dict, dict]], base_url: str,
         "base-url": base_url,
         "plugins": plugins,
     }
-
-
-def _load_listing(listings_dir: Path | None, component: str) -> dict:
-    if listings_dir:
-        path = listings_dir / f"{component}.yml"
-        if path.exists():
-            with open(path) as f:
-                return yaml.safe_load(f) or {}
-    return {}
 
 
 def _render_description(text: str) -> str:
@@ -3782,7 +3775,7 @@ def generate(index_dir: str | Path, base_url: str, out_dir: str | Path,
         # only 'delisted' disappears from the generated site.
         if entry.get("status", "active") == "delisted":
             continue
-        listing = _load_listing(listings, entry["component"])
+        listing = load_listing(listings, entry["component"])
         entries.append((entry, listing))
 
     entries.sort(key=lambda pair: (pair[1].get("name") or pair[0]["component"]).lower())

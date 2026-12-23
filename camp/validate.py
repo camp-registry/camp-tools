@@ -24,6 +24,19 @@ def load_entry(path: str | Path) -> dict:
     return entry
 
 
+def load_listing(listings_dir: str | Path | None, component: str) -> dict:
+    """A plugin's ingested listing manifest (<component>.yml in the listings
+    directory `camp ingest-all` writes), or {} when there is none."""
+    if listings_dir:
+        path = Path(listings_dir) / f"{component}.yml"
+        if path.exists():
+            with open(path) as f:
+                listing = yaml.safe_load(f)
+            if isinstance(listing, dict):
+                return listing
+    return {}
+
+
 def newest_release(entry: dict) -> dict | None:
     """Highest-versioned release — NOT the last ledger entry: the ledger is
     append-only in publication order, and backfills append older versions."""

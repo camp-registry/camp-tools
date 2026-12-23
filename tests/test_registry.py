@@ -405,6 +405,38 @@ def test_plugins_json_is_the_consolidated_consumer_file(index_dir, entry_path, t
     assert plugin["releases"] == []
 
 
+def test_plugins_json_takes_the_listing_summary_before_the_entrys(
+        index_dir, entry_path, tmp_path):
+    """camp-tools#99: one order everywhere. The listing's summary is the
+    maintainer's own; the entry's is what discovery took from the source
+    platform, and stands in when there is no manifest."""
+    import json
+    from camp.composer import generate as composer_generate
+    from camp.site import generate as site_generate
+    _mutate(entry_path, lambda e: e.update(summary="Example plugin repository"))
+    out = tmp_path / "site"
+
+    site_generate(index_dir, "https://repo.test", out)
+    (plugin,) = json.loads((out / "plugins.json").read_text())["plugins"]
+    assert plugin["summary"] == "Example plugin repository"
+    assert plugin["name"] is None
+
+    listings = tmp_path / "listings"
+    listings.mkdir()
+    (listings / "mod_example.yml").write_text(yaml.safe_dump(
+        {"name": "Example Activity", "summary": "An example plugin for tests.",
+         "labels": ["fully-free"]}))
+    site_generate(index_dir, "https://repo.test", out, listings_dir=listings)
+    (plugin,) = json.loads((out / "plugins.json").read_text())["plugins"]
+    assert plugin["summary"] == "An example plugin for tests."
+    assert plugin["name"] == "Example Activity"
+    # the same text the Composer feed carries as the description
+    (versions,) = composer_generate(index_dir, "https://repo.test",
+                                    listings_dir=listings)["packages"].values()
+    assert versions["1.0.0"]["description"] == plugin["summary"]
+    assert "An example plugin for tests." in (out / "plugin" / "mod_example.html").read_text()
+
+
 def test_plugins_json_omits_revoked_versions(index_dir, tmp_path):
     import json
     from camp.site import generate as site_generate

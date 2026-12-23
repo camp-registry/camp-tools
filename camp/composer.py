@@ -7,13 +7,17 @@ Composer-managed Moodle 5.2+ sites can:
     composer require <vendor>/moodle-<component>
 
 Dist URLs point at camp's source-verified artifacts. Moodle-branch support
-and review tier are carried as extra metadata. Advisories go out twice in
-Composer's advisory format: the whole feed as security-advisories.json
-(what tool_camp matches locally) and per package under p2/, which is where
-`composer audit` actually looks. Each record has a `camp` object beside
-Composer's keys (camp-tools#97): the kind, the range and the fixed version
-as the advisory wrote them, and the $plugin->version numbers of the
-affected and fixed ledger releases.
+and review tier are carried as extra metadata. Each version also carries
+the plugin's one-line summary as `description`, its page on the registry as
+`homepage` and its display name as `extra.camp.name` (camp-tools#99), so a
+client that reads this file alone can show more than the component.
+
+Advisories go out twice in Composer's advisory format: the whole feed as
+security-advisories.json (what tool_camp matches locally) and per package
+under p2/, which is where `composer audit` actually looks. Each record has
+a `camp` object beside Composer's keys (camp-tools#97): the kind, the range
+and the fixed version as the advisory wrote them, and the $plugin->version
+numbers of the affected and fixed ledger releases.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from .advisory import AdvisorySet, feed_facts
 from . import maturity
 from .moodleversions import (branch_names, branches_known_at, effective_supported,
                              next_branch)
-from .validate import load_entry
+from .validate import load_entry, load_listing
 
 PLUGIN_TYPE_PREFIX = "moodle-"
 INSTALLER_PACKAGE = "moodle/composer-installer"
@@ -95,16 +99,33 @@ def _composer_type(component: str) -> str:
     return f"moodle-{plugintype}"
 
 
+def summary_of(entry: dict, listing: dict) -> str:
+    """A plugin's one-line summary as plain text, "" when it has none. The
+    listing manifest's comes first: it is the maintainer's own, at the
+    released tag. The entry's is what discovery took from the source
+    platform, and stands in for a plugin without a manifest."""
+    text = listing.get("summary") or entry.get("summary") or ""
+    return " ".join(str(text).split())
+
+
 def package_definition(entry: dict, base_url: str,
                        advisories: AdvisorySet | None = None,
                        artifacts_base: str | None = None,
-                       skipped: list[str] | None = None) -> tuple[str, dict]:
+                       skipped: list[str] | None = None,
+                       listing: dict | None = None) -> tuple[str, dict]:
     """(package name, {version: definition}) for one index entry. Versions
     revoked by an advisory (RFC §5.3) are omitted from installation
     metadata; the release ledger and archive are untouched. Versions Composer
-    cannot parse are omitted too and reported via `skipped`."""
+    cannot parse are omitted too and reported via `skipped`. `listing` is
+    the plugin's ingested listing manifest, the source of its display name
+    and first choice for its summary."""
     component = entry["component"]
     name = _package_name(entry)
+    listing = listing or {}
+    # Written by the plugin's author and carried as plain text: a client
+    # that shows them escapes them (camp-tools#99).
+    summary = summary_of(entry, listing)
+    display_name = " ".join(str(listing.get("name") or "").split())
     versions: dict[str, dict] = {}
 
     for release in entry["releases"]:
@@ -129,6 +150,8 @@ def package_definition(entry: dict, base_url: str,
             # version so it is stable across publishes with no state.
             "uid": _uid(name, pkg_version),
             "type": _composer_type(component),
+            **({"description": summary} if summary else {}),
+            "homepage": f"{base_url}/plugin/{component}.html",
             "license": [entry.get("license", "GPL-3.0-or-later")],
             "dist": {
                 "type": "zip",
@@ -154,6 +177,7 @@ def package_definition(entry: dict, base_url: str,
             "extra": {
                 "camp": {
                     "component": component,
+                    **({"name": display_name} if display_name else {}),
                     "version": version,
                     "zip-sha256": release["zip-sha256"],
                     "tier": entry["tier"],
@@ -253,8 +277,12 @@ def generate(index_dir: str | Path, base_url: str,
              artifacts_base: str | None = None,
              skipped: list[str] | None = None,
              unlinked: list[str] | None = None,
-             requirements: bool = True) -> dict:
+             requirements: bool = True,
+             listings_dir: str | Path | None = None) -> dict:
     """Build the full packages.json document from an index tree.
+    `listings_dir` holds the ingested listing manifests (`camp ingest-all`);
+    without it no package has a display name, and summaries are the
+    entries' own.
 
     Packages ride inline (Composer's "partial packages": resolution never
     fetches anything else), and the document also declares the v2 protocol
@@ -272,9 +300,10 @@ def generate(index_dir: str | Path, base_url: str,
         # published); only 'delisted' drops out of installation metadata.
         if entry.get("status", "active") == "delisted" or entry["tier"] < 2:
             continue
-        name, versions = package_definition(entry, base_url, advisories,
-                                            artifacts_base=artifacts_base,
-                                            skipped=skipped)
+        name, versions = package_definition(
+            entry, base_url, advisories, artifacts_base=artifacts_base,
+            skipped=skipped,
+            listing=load_listing(listings_dir, entry["component"]))
         if versions:
             packages[name] = versions
     if requirements:
@@ -338,11 +367,19 @@ def generate_advisories(index_dir: str | Path, base_url: str) -> dict:
 
 
 def write(index_dir: str | Path, base_url: str, out_path: str | Path,
-          artifacts_base: str | None = None, requirements: bool = True) -> int:
+          artifacts_base: str | None = None, requirements: bool = True,
+          listings_dir: str | Path | None = None) -> int:
+    """Write packages.json, security-advisories.json and the p2/ files.
+    Listing manifests are read from `listings_dir`; when it is not given,
+    from the listings/ directory beside packages.json if there is one,
+    which is where a publish puts them before this runs."""
     skipped: list[str] = []
     unlinked: list[str] = []
+    if listings_dir is None and (Path(out_path).parent / "listings").is_dir():
+        listings_dir = Path(out_path).parent / "listings"
     document = generate(index_dir, base_url, artifacts_base=artifacts_base,
-                        skipped=skipped, unlinked=unlinked, requirements=requirements)
+                        skipped=skipped, unlinked=unlinked, requirements=requirements,
+                        listings_dir=listings_dir)
     for item in skipped:
         print(f"warning: {item}: version not expressible in Composer's "
               f"grammar; left out of packages.json", file=sys.stderr)

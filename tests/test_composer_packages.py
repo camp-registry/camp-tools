@@ -259,3 +259,117 @@ def test_requirements_switch_off(index_dir, tmp_path):
     assert main(["composer", str(index_dir), "https://repo.test", str(out), "--no-requirements"]) == 0
     doc = json.loads(out.read_text())
     assert set(doc["packages"]["tester/moodle-local_user"]["3.0.0"]["require"]) == {INSTALLER_PACKAGE, "php"}
+
+
+# --- name, summary and page (camp-tools#99) --------------------------------
+
+def _write_listing(tmp_path, component="mod_example", **fields):
+    listings = tmp_path / "listings"
+    listings.mkdir(exist_ok=True)
+    (listings / f"{component}.yml").write_text(yaml.safe_dump(fields))
+    return listings
+
+
+def _set_entry(entry_path, **fields):
+    entry = yaml.safe_load(entry_path.read_text())
+    entry.update(fields)
+    entry_path.write_text(yaml.safe_dump(entry, sort_keys=False))
+
+
+def test_package_carries_summary_page_and_display_name(index_dir, tmp_path):
+    listings = _write_listing(tmp_path, name="Example Activity",
+                              summary="An example plugin for tests.")
+    _, versions = _only_version(index_dir, listings_dir=listings)
+    definition = versions["1.0.0"]
+    # Composer's own fields where it has them: composer show prints both
+    assert definition["description"] == "An example plugin for tests."
+    assert definition["homepage"] == "https://repo.test/plugin/mod_example.html"
+    assert definition["extra"]["camp"]["name"] == "Example Activity"
+
+
+def test_listing_summary_comes_before_the_entrys(index_dir, entry_path, tmp_path):
+    """The entry's summary is what discovery took from the source platform;
+    the listing's is the maintainer's own at the released tag."""
+    _set_entry(entry_path, summary="Example plugin repository")
+    listings = _write_listing(tmp_path, name="Example Activity",
+                              summary="An example plugin for tests.")
+    _, versions = _only_version(index_dir, listings_dir=listings)
+    assert versions["1.0.0"]["description"] == "An example plugin for tests."
+
+
+def test_without_a_listing_the_entry_summary_stands_in_and_there_is_no_name(
+        index_dir, entry_path):
+    _set_entry(entry_path, summary="Example plugin repository")
+    _, versions = _only_version(index_dir)
+    definition = versions["1.0.0"]
+    assert definition["description"] == "Example plugin repository"
+    assert "name" not in definition["extra"]["camp"]
+    assert definition["homepage"] == "https://repo.test/plugin/mod_example.html"
+
+
+def test_no_summary_anywhere_means_no_description_key(index_dir):
+    _, versions = _only_version(index_dir)
+    assert "description" not in versions["1.0.0"]
+
+
+def test_summary_and_name_go_out_as_one_line_of_plain_text(index_dir, tmp_path):
+    """The text is the author's. It is not escaped here: the feed is data,
+    and a client that shows it escapes it."""
+    listings = _write_listing(tmp_path, name="Example\n  <b>Activity</b>",
+                              summary="Line one\nline two   <script>alert(1)</script>")
+    _, versions = _only_version(index_dir, listings_dir=listings)
+    definition = versions["1.0.0"]
+    assert definition["description"] == "Line one line two <script>alert(1)</script>"
+    assert definition["extra"]["camp"]["name"] == "Example <b>Activity</b>"
+
+
+def test_every_version_of_a_package_carries_the_same_three(index_dir, tmp_path):
+    _add_entry(index_dir, "block_two", [("1.0.0", 2026010100, None),
+                                        ("1.1.0", 2026020100, None)])
+    listings = _write_listing(tmp_path, component="block_two", name="Two",
+                              summary="Second plugin.")
+    doc = generate(index_dir, "https://repo.test", listings_dir=listings)
+    versions = doc["packages"]["tester/moodle-block_two"]
+    assert {(d["description"], d["homepage"], d["extra"]["camp"]["name"])
+            for d in versions.values()} == {
+        ("Second plugin.", "https://repo.test/plugin/block_two.html", "Two")}
+    assert len(versions) == 2
+
+
+def test_write_reads_the_listings_beside_packages_json(index_dir, tmp_path):
+    """A publish copies the ingested listings to dist/listings/ before it
+    runs `camp composer`, so the feed finds them with no option."""
+    out = tmp_path / "dist" / "packages.json"
+    listings = out.parent / "listings"
+    listings.mkdir(parents=True)
+    (listings / "mod_example.yml").write_text(yaml.safe_dump(
+        {"name": "Example Activity", "summary": "An example plugin for tests."}))
+    write(index_dir, "https://repo.test", out)
+    (versions,) = json.loads(out.read_text())["packages"].values()
+    assert versions["1.0.0"]["extra"]["camp"]["name"] == "Example Activity"
+    # the per-package file is the same definition
+    per_package = json.loads(
+        (out.parent / "p2" / "tester" / "moodle-mod_example.json").read_text())
+    assert per_package["packages"]["tester/moodle-mod_example"][0]["description"] == \
+        "An example plugin for tests."
+
+
+def test_listings_option_wins_over_the_directory_beside_the_output(index_dir, tmp_path):
+    from camp import cli
+    out = tmp_path / "dist" / "packages.json"
+    beside = out.parent / "listings"
+    beside.mkdir(parents=True)
+    (beside / "mod_example.yml").write_text(yaml.safe_dump({"name": "Beside"}))
+    named = _write_listing(tmp_path, name="Named")
+    assert cli.main(["composer", str(index_dir), "https://repo.test", str(out),
+                     "--listings", str(named)]) == 0
+    (versions,) = json.loads(out.read_text())["packages"].values()
+    assert versions["1.0.0"]["extra"]["camp"]["name"] == "Named"
+
+
+def test_a_listing_file_that_is_not_a_mapping_is_no_listing(index_dir, tmp_path):
+    listings = tmp_path / "listings"
+    listings.mkdir()
+    (listings / "mod_example.yml").write_text("- just\n- a list\n")
+    _, versions = _only_version(index_dir, listings_dir=listings)
+    assert "name" not in versions["1.0.0"]["extra"]["camp"]
