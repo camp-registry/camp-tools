@@ -9,6 +9,11 @@
 # Notes are the commit messages since the previous tag, minus the bare
 # version-bump commit, so the Release says what the commits say. The
 # title is the tag plus the first substantive subject.
+#
+# Commit bodies are wrapped at about 72 columns and GitHub shows a newline
+# in a Release as a line break, so each paragraph and each list item is
+# joined into one line (.github/unwrap_commit_body.py). The words are not
+# changed.
 
 name: Release on tag
 
@@ -45,7 +50,8 @@ jobs:
                 continue
               fi
               printf '### %s\n\n' "$subject"
-              body=$(git log -1 --format=%b "$sha" | sed -e '/^Co-Authored-By:/d' -e '/^Signed-off-by:/d')
+              body=$(git log -1 --format=%b "$sha" | sed -e '/^Co-Authored-By:/d' -e '/^Signed-off-by:/d' \
+                | python3 .github/unwrap_commit_body.py)
               if [ -n "$body" ]; then
                 printf '%s\n\n' "$body"
               fi
