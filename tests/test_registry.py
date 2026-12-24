@@ -316,6 +316,20 @@ def test_repository_facts_name_their_host(index_dir, entry_path, tmp_path):
     html = (out / "plugin" / "mod_example.html").read_text()
     assert "not yet verified" not in html
 
+    # Nor does a pre-release of the version the registry already has: the
+    # fixture ledger tag is v1.0.0, and v1.0.0-rc1 came before it.
+    _mutate(entry_path, lambda e: e["metrics"].update(
+        {"latest-release": {"tag": "v1.0.0-rc1", "date": "2026-07-10T00:00:00Z"}}))
+    site_generate(index_dir, "https://repo.test", out)
+    html = (out / "plugin" / "mod_example.html").read_text()
+    assert "not yet verified" not in html
+    # A pre-release of the next version is newer.
+    _mutate(entry_path, lambda e: e["metrics"].update(
+        {"latest-release": {"tag": "v1.0.1-rc1", "date": "2026-07-10T00:00:00Z"}}))
+    site_generate(index_dir, "https://repo.test", out)
+    html = (out / "plugin" / "mod_example.html").read_text()
+    assert "not yet verified" in html
+
 
 def test_code_check_chip_and_badge(index_dir, tmp_path):
     import json

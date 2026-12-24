@@ -30,8 +30,10 @@ Version matching implements the subset of Composer constraint syntax the
 schema allows: comma-separated AND of >=, <=, >, <, = against dotted
 numeric versions. A suffix after the numbers is compared as text, except
 that a run of digits in it is compared as a number, so -r10 is above -r9
-and -beta10 above -beta2 (camp-tools#102). tool_camp carries
-the same matcher in PHP; tests/fixtures/advisory-matcher-vectors.json
+and -beta10 above -beta2 (camp-tools#102). A suffix that names a
+pre-release (alpha, beta, rc) puts the version below the same numbers
+without a suffix; any other suffix puts it above (_suffix_key). tool_camp
+carries the same matcher in PHP; tests/fixtures/advisory-matcher-vectors.json
 holds the cases both are tested against (camp-tools#97).
 """
 
@@ -50,6 +52,11 @@ ADVISORIES_RELPATH = "advisories"
 # component has no index entry: camp/moodle-<component> (camp-tools#100).
 UNLISTED_VENDOR = "camp"
 _OP_RE = re.compile(r"^(>=|<=|>|<|=)(.+)$")
+# The words that make a suffix a pre-release, lowest first, and how a suffix
+# that starts with one is read: punctuation, the word, then its number if
+# it has one (_suffix_key).
+_PRERELEASES = ("alpha", "beta", "rc")
+_PRERELEASE_RE = re.compile(r"[^\dA-Za-z]*([A-Za-z]+)(?:[^\dA-Za-z]*(\d+))?")
 
 
 def kind_of(advisory: dict) -> str:
@@ -64,13 +71,40 @@ def release_version(release: dict) -> str:
     return str(release["version"]).split(" ")[0]
 
 
-def _suffix_key(suffix: str) -> tuple:
-    """What follows the numeric prefix, as alternating runs of text and
-    digits with each run of digits read as a number: "-r10" is ("-r", 10)
-    and sorts above "-r9" (camp-tools#102). A suffix never starts with a
-    digit, so two keys always hold the same kind of run at the same place."""
+def _runs(text: str) -> tuple:
+    """Alternating runs of text and digits, each run of digits read as a
+    number: "-r10" is ("-r", 10) and sorts above "-r9" (camp-tools#102).
+    The text given here never starts with a digit, so two results always
+    hold the same kind of run at the same place."""
     return tuple(int(run) if run.isdigit() else run
-                 for run in re.findall(r"\d+|\D+", suffix))
+                 for run in re.findall(r"\d+|\D+", text))
+
+
+def _suffix_key(suffix: str) -> tuple:
+    """What follows the numeric prefix, in three classes that sort in this
+    order:
+
+    - a pre-release: the first letters of the suffix are alpha, beta or rc,
+      in any case. It sorts below the same numbers without a suffix, alpha
+      below beta below rc, then by the number after the word (none is below
+      any number), then by what follows. Punctuation before the word and
+      between the word and its number is not compared, so 1.1.0-RC1,
+      1.1.0rc1 and 1.1.0-rc.1 are one version, as they are for Composer;
+    - no suffix;
+    - any other suffix, compared as runs of text and digits (_runs). This
+      is where -r2 is: a later release of the same numbers.
+
+    Only the three whole words name a pre-release. A single letter does
+    not: 1.2.0a can be an alpha of 1.2.0 or a later fix of it, the string
+    does not say which, and it stays above 1.2.0 as it was."""
+    if not suffix:
+        return (0,)
+    match = _PRERELEASE_RE.match(suffix)
+    if match and match.group(1).lower() in _PRERELEASES:
+        rank = _PRERELEASES.index(match.group(1).lower()) - len(_PRERELEASES)
+        number = int(match.group(2)) if match.group(2) else -1
+        return (rank, number, *_runs(suffix[match.end():]))
+    return (1, *_runs(suffix))
 
 
 def _version_key(version: str) -> tuple:

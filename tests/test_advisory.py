@@ -267,8 +267,9 @@ def test_a_number_in_the_suffix_is_compared_as_a_number():
     assert not version_matches("v5.3-r10", "<v5.3-r9")
     covered = [n for n in range(1, 12) if version_matches(f"v5.3-r{n}", "<v5.3-r10")]
     assert covered == [1, 2, 3, 4, 5, 6, 7, 8, 9]
-    # text still decides before a number does
+    # the word still decides before the number does
     assert version_matches("1.2.0-rc1", ">1.2.0-beta10")
+    assert version_matches("1.2.0-rb1", ">1.2.0-ra10")
 
 
 def test_feed_numbers_cover_every_release_below_r10():
@@ -284,6 +285,67 @@ def test_newest_release_is_r10_not_r9():
     entry = {"releases": [{"version": "v5.3-r9"}, {"version": "v5.3-r10"},
                           {"version": "v5.3-r2"}]}
     assert newest_release(entry)["version"] == "v5.3-r10"
+
+
+# --- a suffix that names a pre-release ---------------------------------------
+
+def test_a_pre_release_is_below_the_same_version_without_a_suffix():
+    for word in ("alpha", "beta", "rc", "RC", "Beta"):
+        assert version_matches(f"1.1.0-{word}1", "<1.1.0"), word
+        assert version_matches(f"1.1.0-{word}1", ">1.0.9"), word
+        assert not version_matches(f"1.1.0-{word}1", ">=1.1.0"), word
+    # any other suffix is a later release of the same numbers, as before
+    assert version_matches("1.1.0-r1", ">1.1.0")
+    assert version_matches("1.1.0-1", ">1.1.0")
+    # and so is a letter: 1.1.0a is not an alpha of 1.1.0
+    assert version_matches("1.1.0a", ">1.1.0")
+    assert version_matches("1.1.0b2", ">1.1.0")
+
+
+def test_versions_sort_in_the_order_they_are_released():
+    from camp.advisory import _version_key
+    in_order = ["1.0.9", "1.1.0-alpha", "1.1.0-alpha1", "1.1.0-alpha2",
+                "1.1.0-beta1", "1.1.0-beta1-r2", "1.1.0-beta10", "1.1.0-RC1",
+                "1.1.0-rc2", "1.1.0", "1.1.0-r1", "1.1.0-r2", "1.1.0-r10",
+                "1.1.1-alpha1", "1.1.1"]
+    assert sorted(reversed(in_order), key=_version_key) == in_order
+
+
+def test_spellings_of_one_pre_release_are_one_version():
+    """Composer reads all of these as 1.1.0-RC1, and the feed serves a
+    pre-release under that one name."""
+    for spelling in ("1.1.0-rc1", "1.1.0-RC1", "1.1.0rc1", "1.1.0-rc.1",
+                     "1.1.0_RC-1", "v1.1.0-rc01"):
+        assert version_matches(spelling, "=1.1.0-rc1"), spelling
+    assert not version_matches("1.1.0-rc", "=1.1.0-rc1")
+    assert not version_matches("1.1.0-rc1-r2", "=1.1.0-rc1")
+
+
+def test_a_range_can_cover_the_pre_releases_and_stop_before_the_release():
+    versions = ("1.0.0", "1.1.0-beta1", "1.1.0-rc1", "1.1.0", "1.1.1")
+    assert [v for v in versions if version_matches(v, ">=1.1.0-beta1,<1.1.0")] == [
+        "1.1.0-beta1", "1.1.0-rc1"]
+    # "fixed in 1.1.0" covers the pre-releases of 1.1.0
+    assert [v for v in versions if version_matches(v, "<1.1.0")] == [
+        "1.0.0", "1.1.0-beta1", "1.1.0-rc1"]
+    # and "fixed in the beta" does not
+    assert [v for v in versions if version_matches(v, "<1.1.0-beta1")] == ["1.0.0"]
+
+
+def test_feed_numbers_cover_the_pre_releases_of_the_fixed_version():
+    releases = [{"version": "1.0.0", "moodle-version": 2026010100},
+                {"version": "1.1.0-beta1", "moodle-version": 2026020100},
+                {"version": "1.1.0", "moodle-version": 2026030100}]
+    facts = feed_facts({"affected-versions": "<1.1.0", "fixed-in": "1.1.0"}, releases)
+    assert facts["affected-moodle-versions"] == [2026010100, 2026020100]
+    assert facts["fixed-moodle-version"] == 2026030100
+
+
+def test_newest_release_is_the_release_not_its_pre_release():
+    from camp.validate import newest_release
+    entry = {"releases": [{"version": "1.0.0"}, {"version": "1.1.0-beta1"},
+                          {"version": "1.1.0"}, {"version": "1.1.0-RC1"}]}
+    assert newest_release(entry)["version"] == "1.1.0"
 
 
 def test_advisory_misplaced_file_fails(index_dir, tmp_path):
