@@ -226,7 +226,8 @@ def test_feed_facts_without_a_fixed_version_or_without_it_in_the_ledger():
 def test_feed_keeps_composers_keys_and_adds_the_camp_object(index_dir):
     """Composer and tool_camp 0.5.x read the nine keys that were always
     there; none of them changes. `camp` is the one addition."""
-    from camp.composer import generate_advisories, package_metadata
+    from camp.composer import (generate_advisories, generate_audit_advisories,
+                               package_metadata)
     _add_releases(index_dir, [("1.1.0", 2026020100)])
     _write_advisory(index_dir, affected="=v1.0-r1", **{"fixed-in": "1.1.0"})
     # a range in the -rN style, to show both spellings side by side
@@ -249,10 +250,12 @@ def test_feed_keeps_composers_keys_and_adds_the_camp_object(index_dir):
         "fixed-in": "1.1.0",
         "fixed-moodle-version": 2026020100,
     }
-    # the per-package file composer audit reads carries the same record
+    # the per-package file composer audit reads carries the same record,
+    # with the covered release by name instead of the range (camp-tools#104)
     files = package_metadata(composer_generate(index_dir, "https://repo.test"),
-                             advisories_doc)
-    assert files["p2/tester/moodle-mod_example.json"]["security-advisories"] == [record]
+                             generate_audit_advisories(index_dir, "https://repo.test"))
+    assert files["p2/tester/moodle-mod_example.json"]["security-advisories"] == [
+        {**record, "affectedVersions": "v1.0-patch1"}]
 
 
 # --- a number in the suffix of a release name (camp-tools#102) ---------------

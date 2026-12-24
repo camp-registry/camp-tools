@@ -5,8 +5,10 @@ import json
 import pytest
 import yaml
 
-from camp.composer import (INSTALLER_PACKAGE, composer_constraint, composer_version,
-                           generate, generate_advisories, package_metadata, write)
+from camp.composer import (INSTALLER_PACKAGE, audit_constraint, composer_constraint,
+                           composer_version, generate, generate_advisories,
+                           generate_audit_advisories, package_metadata, served_names,
+                           write)
 
 
 def _only_version(index_dir, **kwargs):
@@ -131,7 +133,7 @@ def test_advisories_reach_composer_audit_through_v2_metadata(index_dir):
     assert doc["available-packages"] == [name]
     assert doc["security-advisories"] == {"metadata": True}
 
-    files = package_metadata(doc, generate_advisories(index_dir, "https://repo.test"))
+    files = package_metadata(doc, generate_audit_advisories(index_dir, "https://repo.test"))
     metadata = files[f"p2/{name}.json"]
     assert isinstance(metadata["packages"][name], list)          # v2 shape
     assert metadata["packages"][name][0]["version"] == "1.0.0"
@@ -142,7 +144,8 @@ def test_advisories_reach_composer_audit_through_v2_metadata(index_dir):
     (advisory,) = metadata["security-advisories"]
     assert advisory["advisoryId"] == "CAMP-2026-0002"
     assert advisory["packageName"] == name
-    assert advisory["affectedVersions"] == "<1.0.1"
+    # the release <1.0.1 covers, then the range for what the ledger does not have
+    assert advisory["affectedVersions"] == "1.0.0|<1.0.1"
     assert {"title", "sources", "reportedAt"} <= set(advisory)  # full advisory
 
 
@@ -396,7 +399,7 @@ def test_fully_revoked_package_keeps_its_name_and_its_advisories(index_dir):
     doc = generate(index_dir, "https://repo.test")
     assert doc["packages"] == {}                    # nothing to install
     assert doc["available-packages"] == [name]
-    advisories_doc = generate_advisories(index_dir, "https://repo.test")
+    advisories_doc = generate_audit_advisories(index_dir, "https://repo.test")
     files = package_metadata(doc, advisories_doc)
     assert files == {f"p2/{name}.json": {
         "packages": {name: []},
@@ -422,4 +425,132 @@ def test_a_package_never_served_is_not_listed_for_its_advisory(index_dir, entry_
     _advisory(index_dir, revoke=False)
     doc = generate(index_dir, "https://repo.test")
     assert doc["packages"] == {} and doc["available-packages"] == []
-    assert package_metadata(doc, generate_advisories(index_dir, "https://repo.test")) == {}
+    assert package_metadata(
+        doc, generate_audit_advisories(index_dir, "https://repo.test")) == {}
+
+
+# --- which releases composer audit is told about (camp-tools#104) ----------
+
+def _ledger(entry_path, *releases):
+    """Replace the ledger: a release string, or (release string, maturity)
+    for a pre-release, in publication order."""
+    entry = yaml.safe_load(entry_path.read_text())
+    first = entry["releases"][0]
+    entry["releases"] = []
+    for number, release in enumerate(releases):
+        version, maturity = (release, None) if isinstance(release, str) else release
+        entry["releases"].append({
+            **first, "version": version, "tag": f"tag-{version}",
+            "moodle-version": first["moodle-version"] + number * 100,
+            **({"maturity": maturity} if maturity else {})})
+    entry_path.write_text(yaml.safe_dump(entry, sort_keys=False))
+    return entry["releases"]
+
+
+def _p2_range(index_dir, tmp_path, name="tester/moodle-mod_example"):
+    """(affectedVersions in the p2 file, in security-advisories.json) of the
+    one advisory, as `camp composer` writes them."""
+    out = tmp_path / "dist" / "packages.json"
+    write(index_dir, "https://repo.test", out)
+    (in_p2,) = json.loads((out.parent / "p2" / f"{name}.json").read_text())[
+        "security-advisories"]
+    (in_feed,) = json.loads((out.parent / "security-advisories.json").read_text())[
+        "advisories"][name]
+    assert {**in_p2, "affectedVersions": None} == {**in_feed, "affectedVersions": None}
+    return in_p2["affectedVersions"], in_feed["affectedVersions"]
+
+
+@pytest.mark.parametrize("release, expected", [
+    ("1.0.0", ["1.0.0"]),
+    ("v5.2-r3", ["v5.2-patch3"]),
+    (("1.0.0", "beta"), ["1.0.0", "1.0.0-beta1"]),
+    (("v5.2-r2", "rc"), ["v5.2-patch2", "v5.2-RC1"]),
+    (("1.3.0-beta2", "beta"), ["1.3.0-beta2"]),          # the same name twice
+    (("1.3.0beta2", "beta"), ["1.3.0beta2", "1.3.0-beta2"]),
+    ("2026-summer-edition", []),                         # never served
+])
+def test_names_a_release_can_have_been_served_under(entry_path, release, expected):
+    releases = _ledger(entry_path, release)
+    assert served_names(releases[0], releases) == expected
+
+
+def test_p2_names_the_covered_releases_and_the_whole_feed_has_the_range_alone(
+        index_dir, entry_path, tmp_path):
+    """One advisory, two readers. Composer reads the p2 file and compares
+    with the name it installed. tool_camp 0.5.x reads the whole feed, with a
+    matcher that has no "|" and no "!="."""
+    _ledger(entry_path, ("v5.2-r1", "alpha"), ("v5.2-r2", "beta"), "v5.2-r3", "v5.3-r1")
+    _write_advisory(index_dir, **{"affected-versions": "<v5.2-r3", "fixed-in": "v5.2-r3"})
+    assert _p2_range(index_dir, tmp_path) == (
+        "v5.2-patch1|v5.2-alpha1|v5.2-patch2|v5.2-beta1"
+        "|<v5.2-patch3,!=v5.2-patch3,!=v5.3-patch1",
+        "<v5.2-patch3")
+
+
+def test_p2_shuts_out_a_pre_release_the_range_stops_short_of(
+        index_dir, entry_path, tmp_path):
+    """As text, <v5.2-patch2 is above v5.2-beta1, the name v5.2-r2 is served
+    under, and Composer reported a release the advisory does not cover."""
+    _ledger(entry_path, ("v5.2-r1", "alpha"), ("v5.2-r2", "beta"), "v5.2-r3")
+    _write_advisory(index_dir, **{"affected-versions": "<v5.2-r2", "fixed-in": "v5.2-r2"})
+    assert _p2_range(index_dir, tmp_path) == (
+        "v5.2-patch1|v5.2-alpha1|<v5.2-patch2,!=v5.2-patch2,!=v5.2-beta1,!=v5.2-patch3",
+        "<v5.2-patch2")
+
+
+def test_p2_names_a_revoked_release(index_dir, entry_path, tmp_path):
+    """The release is gone from packages.json. A site that locked it before
+    is the one to tell, under either name it was served as. The range names
+    one version exactly, so there is nothing to add to the names."""
+    _ledger(entry_path, ("1.0.0", "beta"), "1.1.0")
+    _write_advisory(index_dir, kind="withdrawal", revoke=True,
+                    **{"affected-versions": "=1.0.0", "fixed-in": "1.1.0"})
+    assert _p2_range(index_dir, tmp_path) == ("1.0.0|1.0.0-beta1", "=1.0.0")
+    doc = generate(index_dir, "https://repo.test")
+    assert list(doc["packages"]["tester/moodle-mod_example"]) == ["1.1.0"]
+
+
+def test_p2_keeps_the_range_when_no_ledger_release_is_covered(
+        index_dir, entry_path, tmp_path):
+    """The releases the advisory is about are from before the plugin joined
+    the registry. There is no name to give. The range stays for them, and
+    the releases the registry did publish are shut out of it: one of them is
+    a beta that is served as v5.2-beta1, below <v5.2-patch3 as text."""
+    _ledger(entry_path, ("v5.2-r3", "beta"), "v5.2-r4")
+    _write_advisory(index_dir, **{"affected-versions": "<v5.2-r3", "fixed-in": "v5.2-r3"})
+    assert _p2_range(index_dir, tmp_path) == (
+        "<v5.2-patch3,!=v5.2-patch3,!=v5.2-beta1,!=v5.2-patch4", "<v5.2-patch3")
+
+
+@pytest.mark.parametrize("affected, expected", [
+    ("=1.0.0", "1.0.0"),              # the names say all an exact range says
+    ("=0.9.0", "=0.9.0"),             # not in the ledger: the range as it was
+    ("=0.9.0,=1.0.0", "=0.9.0,=1.0.0"),
+    (">=1.0.0,<1.1.0", "1.0.0|>=1.0.0,<1.1.0,!=1.1.0"),
+])
+def test_p2_adds_nothing_to_a_range_that_names_its_versions_exactly(
+        entry_path, affected, expected):
+    releases = _ledger(entry_path, "1.0.0", "1.1.0")
+    assert audit_constraint({"affected-versions": affected}, releases) == expected
+
+
+def test_p2_leaves_out_a_covered_release_composer_was_never_given(index_dir, entry_path):
+    releases = _ledger(entry_path, "2026-summer-edition", "1.0.0", "1.1.0")
+    advisory = {"affected-versions": "<1.1.0"}
+    # "2026-summer-edition" has no number in front, so the matcher puts it lowest
+    assert audit_constraint(advisory, releases) == "1.0.0|<1.1.0,!=1.1.0"
+    # the value is never an empty string, which Composer reads as "no version"
+    assert audit_constraint({"affected-versions": "=2026-summer-edition"},
+                            releases) == "=2026-summer-edition"
+
+
+def test_p2_names_each_release_once(index_dir, entry_path):
+    """Two records with one release string: a plugin published 1.0.0 as a
+    beta and again as the stable release. The range cannot tell them apart,
+    and neither can the plain name."""
+    releases = _ledger(entry_path, ("1.0.0", "beta"), "1.1.0")
+    releases.insert(1, {**releases[1], "version": "1.0.0", "tag": "tag-1.0.0-stable"})
+    assert audit_constraint({"affected-versions": "=1.0.0"}, releases) == "1.0.0|1.0.0-beta1"
+    # and a name that is covered is not shut out of the range
+    assert audit_constraint({"affected-versions": "<=1.0.0"}, releases) == \
+        "1.0.0|1.0.0-beta1|<=1.0.0,!=1.1.0"

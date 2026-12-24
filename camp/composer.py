@@ -20,6 +20,12 @@ and the fixed version as the advisory wrote them, and the $plugin->version
 numbers of the affected and fixed ledger releases. An advisory for a plugin
 the registry does not list is in the whole feed under
 camp/moodle-<component> (camp-tools#100).
+
+The two differ in one key. In the whole feed `affectedVersions` is the
+advisory's range with each version rewritten as text. In the p2/ files it
+names the releases the advisory covers, under the names Composer was given
+for them, and keeps the range for versions the registry never published
+(camp-tools#104, see audit_constraint).
 """
 
 from __future__ import annotations
@@ -31,7 +37,8 @@ import sys
 from pathlib import Path
 
 from . import plugintypes, standardplugins
-from .advisory import UNLISTED_VENDOR, AdvisorySet, feed_facts
+from .advisory import (UNLISTED_VENDOR, AdvisorySet, feed_facts, release_version,
+                       version_matches)
 from . import maturity
 from .moodleversions import (branch_names, branches_known_at, effective_supported,
                              next_branch)
@@ -78,6 +85,62 @@ def composer_constraint(constraint: str) -> str:
     installed. Operators and separators pass through untouched."""
     return _CONSTRAINT_VERSION.sub(
         lambda m: composer_version(m.group(0)) or m.group(0), constraint)
+
+
+def served_names(release: dict, releases: list[dict]) -> list[str]:
+    """Every name the feed can have given Composer for one ledger release.
+    A stable release has one: the author's release string in Composer's
+    grammar. A pre-release has that plain name as well as the name with the
+    stability suffix it is served under now. Every release went out under
+    its plain name until pre-releases were named by maturity (camp-tools#67),
+    and so did the pre-releases whose records had lost the field
+    (camp-publisher#6), so a site's lock file can hold either. A name
+    outside Composer's grammar was never served and is left out."""
+    names = (composer_version(release_version(release)),
+             maturity.composer_version_for(release, releases, composer_version))
+    return list(dict.fromkeys(name for name in names if name))
+
+
+def audit_constraint(advisory: dict, releases: list[dict]) -> str:
+    """An advisory's affectedVersions as `composer audit` reads it, in the
+    package's p2/ file (camp-tools#104).
+
+    The range is written in release strings, and a pre-release is not
+    served under its release string. Composer comparing the range with the
+    name it installed misses releases the advisory covers and reports
+    releases it does not. So for a release in the ledger, whether it is
+    covered is decided in one place, by advisory.version_matches on the
+    release strings, as it is for the plugin page and the feed's `camp`
+    object, and Composer is told the answer by name.
+
+    The value is a list of alternatives joined with "|", Composer's "or":
+
+    - the name of every ledger release the advisory covers, revoked ones
+      included, each under every name it was served as;
+    - then the range, rewritten as text (composer_constraint), with every
+      other ledger release shut out of it by name ("!="). This part is for
+      a version the registry never published: a site can have one under
+      the same package name from another repository, and is told whatever
+      the source, as it was before.
+
+    A range that names its versions exactly (only "=") says nothing beyond
+    them, so the names stand alone. Without a single name to give, in
+    either case, the range is all there is."""
+    covered: list[str] = []
+    others: list[str] = []
+    for release in releases:
+        matches = version_matches(release_version(release), advisory["affected-versions"])
+        (covered if matches else others).extend(served_names(release, releases))
+    alternatives = list(dict.fromkeys(covered))
+    translated = composer_constraint(advisory["affected-versions"])
+    exact = all(clause.strip().startswith("=")
+                for clause in advisory["affected-versions"].split(","))
+    if not exact:
+        # Two records can share a name (one release string published twice):
+        # a name that is covered is never shut out.
+        shut_out = [name for name in dict.fromkeys(others) if name not in alternatives]
+        alternatives.append(",".join([translated, *(f"!={name}" for name in shut_out)]))
+    return "|".join(alternatives) or translated
 
 
 def _vendor(entry: dict) -> str:
@@ -335,7 +398,8 @@ def package_metadata(document: dict, advisories_doc: dict) -> dict[str, dict]:
     carries the package's versions (as a list, the v2 shape) and its
     advisories, empty list included, so an audit never meets a 404. A
     package with no installable version left has an empty version list
-    and its advisories (camp-tools#103)."""
+    and its advisories (camp-tools#103). `advisories_doc` is the document
+    of generate_audit_advisories, the one written for `composer audit`."""
     files: dict[str, dict] = {}
     for name in document["available-packages"]:
         versions = document["packages"].get(name, {})
@@ -356,19 +420,37 @@ def generate_advisories(index_dir: str | Path, base_url: str) -> dict:
     written under camp/moodle-<component>: tool_camp takes the component
     from the part after "moodle-". Should the plugin be listed later, its
     advisories move to the maintainer's package name with it."""
+    return _advisory_documents(index_dir, base_url)[0]
+
+
+def generate_audit_advisories(index_dir: str | Path, base_url: str) -> dict:
+    """The same advisories as `composer audit` is given them, for the p2/
+    files (package_metadata). Every record is the one generate_advisories
+    writes except for affectedVersions, which names the ledger releases the
+    advisory covers and keeps the range for everything else
+    (camp-tools#104, see audit_constraint). The whole feed has the range
+    alone: tool_camp 0.5.x reads that key there, with a matcher that knows
+    no "|" and no "!="."""
+    return _advisory_documents(index_dir, base_url)[1]
+
+
+def _advisory_documents(index_dir: str | Path, base_url: str) -> tuple[dict, dict]:
+    """(the whole feed, the lists for the p2/ files) from one reading of
+    the index."""
     advisories = AdvisorySet.load(index_dir)
     entries_by_component = {}
     for entry_path in sorted(Path(index_dir).glob("plugins/*/*.yml")):
         entry = load_entry(entry_path)
         entries_by_component[entry["component"]] = entry
 
-    document: dict[str, list] = {}
+    feed: dict[str, list] = {}
+    audit: dict[str, list] = {}
     for component, component_advisories in sorted(advisories.by_component.items()):
         entry = entries_by_component.get(component)
         name = (_package_name(entry) if entry is not None
                 else f"{UNLISTED_VENDOR}/{PLUGIN_TYPE_PREFIX}{component}")
         releases = (entry or {}).get("releases") or []
-        document[name] = [{
+        feed[name] = [{
             "advisoryId": advisory["id"],
             "packageName": name,
             "title": advisory["title"],
@@ -380,7 +462,10 @@ def generate_advisories(index_dir: str | Path, base_url: str) -> dict:
             "sources": [{"name": "camp", "remoteId": advisory["id"]}],
             "camp": feed_facts(advisory, releases),
         } for advisory in component_advisories]
-    return {"advisories": document}
+        audit[name] = [
+            {**record, "affectedVersions": audit_constraint(advisory, releases)}
+            for advisory, record in zip(component_advisories, feed[name])]
+    return {"advisories": feed}, {"advisories": audit}
 
 
 def write(index_dir: str | Path, base_url: str, out_path: str | Path,
@@ -409,14 +494,15 @@ def write(index_dir: str | Path, base_url: str, out_path: str | Path,
         f.write("\n")
 
     # The whole-feed file stays: tool_camp downloads it and matches locally
-    # (RFC §5.3). Composer itself reads the per-package files below.
-    advisories_doc = generate_advisories(index_dir, base_url)
+    # (RFC §5.3). Composer itself reads the per-package files below, which
+    # name the affected ledger releases beside the range (camp-tools#104).
+    advisories_doc, audit_doc = _advisory_documents(index_dir, base_url)
     advisories_path = out.parent / "security-advisories.json"
     with open(advisories_path, "w") as f:
         json.dump(advisories_doc, f, indent=2, sort_keys=True)
         f.write("\n")
 
-    for rel_path, metadata in package_metadata(document, advisories_doc).items():
+    for rel_path, metadata in package_metadata(document, audit_doc).items():
         path = out.parent / rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w") as f:

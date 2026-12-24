@@ -5,8 +5,10 @@ it from the PHP on the PATH.
 The feed carries things Composer did not ask for (the `camp` object on each
 advisory, camp-tools#97) and things it should show (description and homepage,
 camp-tools#99), and it lists a package that has no version left so that its
-advisories are still read (camp-tools#103). The other tests check the files
-we write; these check what Composer does with them.
+advisories are still read (camp-tools#103). It tells Composer which releases
+an advisory covers by name, because a pre-release is not served under its
+release string (camp-tools#104). The other tests check the files we write;
+these check what Composer does with them.
 
 It needs PHP, and the network once to download composer.phar, so it runs only
 when CAMP_TEST_COMPOSER=1, as tests/test_composer_build_real.py does.
@@ -23,6 +25,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 import yaml
 
+from camp.advisory import version_matches
 from camp.composer import INSTALLER_PACKAGE, write
 from camp.composerbuild import _composer_command
 
@@ -58,6 +61,33 @@ class Feed:
         (advisories / f"{fields['id']}.yml").write_text(yaml.safe_dump({
             "component": "mod_example", "published": "2026-08-01T00:00:00Z",
             "description": "test", **fields}))
+
+    def set_releases(self, *releases):
+        """Replace the ledger with these releases, in publication order.
+        Each is a release string, or (release string, maturity) for a
+        pre-release."""
+        path = self.index_dir / "plugins" / "mod" / "mod_example.yml"
+        entry = yaml.safe_load(path.read_text())
+        first = {key: value for key, value in entry["releases"][0].items()
+                 if key != "maturity"}
+        entry["releases"] = []
+        for number, release in enumerate(releases):
+            version, maturity = (release, None) if isinstance(release, str) else release
+            entry["releases"].append({
+                **first, "version": version, "tag": f"tag-{version}",
+                "moodle-version": first["moodle-version"] + number * 100,
+                **({"maturity": maturity} if maturity else {})})
+        path.write_text(yaml.safe_dump(entry, sort_keys=False))
+
+    def publish_only(self, affected_versions, **fields):
+        """Publish the feed with one advisory, this one, and no other."""
+        for path in (self.index_dir / "advisories").glob("*.yml") \
+                if (self.index_dir / "advisories").is_dir() else []:
+            path.unlink()
+        self.add_advisory(**{"id": "CAMP-2026-0001", "title": "One advisory",
+                             "severity": "high",
+                             "affected-versions": affected_versions, **fields})
+        self.publish()
 
     def versions(self):
         document = json.loads((self.dist / "packages.json").read_text())
@@ -136,6 +166,7 @@ def composer(feed, phar_cache, tmp_path, monkeypatch):
         # Last-Modified, and Composer would go on using the first one.
         return subprocess.run([*command, *args, "--no-cache", "--no-ansi"], cwd=site,
                               env=env, capture_output=True, text=True, timeout=300)
+    run.manifest = site / "composer.json"
     return run
 
 
@@ -147,6 +178,35 @@ def locked_site(composer):
     assert result.returncode == 0, result.stderr
     assert audit(composer) == (0, [])
     return composer
+
+
+def require(composer, version):
+    """Make the project require this version of mod_example and write the
+    lock file again. Returns Composer's result: it refuses a version that
+    has an advisory."""
+    manifest = json.loads(composer.manifest.read_text())
+    manifest["require"] = {PACKAGE: version}
+    composer.manifest.write_text(json.dumps(manifest))
+    return composer("update", "--no-install")
+
+
+def lock(composer, version):
+    """The project with this version in its lock file and a clean audit."""
+    result = require(composer, version)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert audit(composer) == (0, [])
+
+
+def reported(feed, composer, ranges):
+    """{range: whether `composer audit` reports it} for the project as it
+    is locked, with one advisory published at a time."""
+    answers = {}
+    for affected_versions in ranges:
+        feed.publish_only(affected_versions)
+        result = audit(composer)
+        assert result in [(0, []), (1, ["CAMP-2026-0001"])], result
+        answers[affected_versions] = bool(result[0])
+    return answers
 
 
 def audit(composer):
@@ -210,3 +270,131 @@ def test_audit_reports_a_package_whose_every_version_is_withdrawn(feed, entry_pa
     result = locked_site("update", "--no-install", "--dry-run")
     assert result.returncode != 0
     assert "could not be found in any version" in result.stdout + result.stderr
+
+
+# --- an advisory that covers a pre-release (camp-tools#104) -----------------
+#
+# A pre-release is served under the base version with a stability suffix, and
+# an advisory's range is written in release strings. The p2/ file names the
+# releases the range covers and shuts the other ledger releases out of the
+# range, so in each table below `composer audit` has to give the answer of
+# the registry's own matcher for the release the project has locked. With
+# the range rewritten as text and nothing else, as it was before, Composer
+# got the rows marked "was" the other way round.
+
+def test_audit_agrees_with_the_registry_on_a_pre_release_named_in_the_rN_style(feed, composer):
+    feed.set_releases(("v5.2-r1", "alpha"), ("v5.2-r2", "beta"), "v5.2-r3")
+    feed.publish()
+    assert feed.versions() == {"v5.2-alpha1", "v5.2-beta1", "v5.2-patch3"}
+    lock(composer, "v5.2-beta1")                 # the v5.2-r2 release
+
+    expected = {
+        "=v5.2-r2": True,                        # was: not reported
+        ">=v5.2-r2": True,                       # was: not reported
+        "<v5.2-r3": True,
+        "<v5.2-r2": False,                       # was: reported
+        "<=v5.2-r1": False,                      # was: reported
+    }
+    assert expected == {r: version_matches("v5.2-r2", r) for r in expected}
+    assert reported(feed, composer, expected) == expected
+
+
+def test_audit_agrees_with_the_registry_on_a_pre_release_with_a_plain_release_string(
+        feed, composer):
+    feed.set_releases(("1.0.0", "beta"), "1.1.0")
+    feed.publish()
+    assert feed.versions() == {"1.0.0-beta1", "1.1.0"}
+    lock(composer, "1.0.0-beta1")                # the 1.0.0 release
+
+    expected = {
+        "=1.0.0": True,                          # was: not reported
+        ">=1.0.0,<1.1.0": True,
+        "<1.1.0": True,
+        "<=1.0.0": True,
+    }
+    assert expected == {r: version_matches("1.0.0", r) for r in expected}
+    assert reported(feed, composer, expected) == expected
+
+
+def test_audit_agrees_with_the_registry_on_a_release_string_that_names_a_pre_release(
+        feed, composer):
+    """Here the release string has the suffix itself. Where such a release
+    sorts against the same version without one is the matcher's answer to
+    give (tests/fixtures/advisory-matcher-vectors.json), so this test takes
+    its expectations from the matcher: whatever it says, Composer says."""
+    feed.set_releases("1.0.0", ("1.1.0-beta1", "beta"), "1.1.0")
+    feed.publish()
+    assert feed.versions() == {"1.0.0", "1.1.0-beta1", "1.1.0"}
+    lock(composer, "1.1.0-beta1")
+
+    ranges = ["<1.1.0", "<=1.1.0", ">1.1.0", ">=1.1.0", "=1.1.0", "=1.1.0-beta1"]
+    expected = {r: version_matches("1.1.0-beta1", r) for r in ranges}
+    assert True in expected.values() and False in expected.values()
+    assert reported(feed, composer, ranges) == expected
+
+
+@pytest.mark.parametrize("locked", ["1.0.0", "1.0.0-beta1"])
+def test_audit_reports_a_withdrawn_pre_release_under_either_name_it_was_served_as(
+        feed, composer, locked):
+    """A pre-release whose record had no maturity went out as 1.0.0, and
+    goes out as 1.0.0-beta1 once the record has it (camp-publisher#6). A
+    project can have locked either. The withdrawal names the release
+    exactly, the way every withdrawal so far was written."""
+    if locked == "1.0.0":
+        lock(composer, "1.0.0")                  # while the record had no maturity
+    feed.set_releases(("1.0.0", "beta"), "1.1.0")
+    feed.publish()
+    assert feed.versions() == {"1.0.0-beta1", "1.1.0"}
+    if locked == "1.0.0-beta1":
+        lock(composer, "1.0.0-beta1")
+
+    feed.publish_only("=1.0.0", kind="withdrawal", revoke=True,
+                      title="Release withdrawn", severity="low")
+    assert feed.versions() == {"1.1.0"}
+    (served,) = feed.advisories()
+    assert served["affectedVersions"] == "1.0.0|1.0.0-beta1"
+
+    assert audit(composer) == (1, ["CAMP-2026-0001"])
+
+
+def test_a_release_the_advisory_does_not_cover_can_still_be_locked(feed, composer):
+    """Composer refuses to lock a version that has an advisory. With the
+    range as text it refused v5.2-beta1 here, which is the v5.2-r2 release
+    and is not below v5.2-r2."""
+    feed.set_releases(("v5.2-r1", "alpha"), ("v5.2-r2", "beta"), "v5.2-r3")
+    feed.publish_only("<v5.2-r2")
+
+    covered = require(composer, "v5.2-alpha1")
+    assert covered.returncode != 0
+    assert "CAMP-2026-0001" in covered.stdout + covered.stderr
+    lock(composer, "v5.2-beta1")
+    lock(composer, "v5.2-patch3")
+
+
+def test_audit_keeps_quiet_about_a_pre_release_above_a_range_that_covers_no_ledger_release(
+        feed, composer):
+    """The advisory is about releases from before the plugin joined, so
+    there is no name to give and the range stays. As text it is above
+    v5.2-beta1, the name the v5.2-r2 release is served under."""
+    feed.set_releases(("v5.2-r2", "beta"), "v5.2-r3")
+    feed.publish()
+    lock(composer, "v5.2-beta1")
+
+    assert reported(feed, composer, ["<v5.2-r2"]) == {"<v5.2-r2": False}
+    (served,) = feed.advisories()
+    assert served["affectedVersions"] == "<v5.2-patch2,!=v5.2-patch2,!=v5.2-beta1,!=v5.2-patch3"
+
+
+def test_audit_reports_a_version_the_registry_never_published(feed, composer):
+    """A project can have the package under the same name from another
+    repository, in a version that is not in the ledger. The advisory's range
+    still reaches it: who is told does not depend on where the plugin came
+    from."""
+    manifest = json.loads(composer.manifest.read_text())
+    manifest["repositories"].insert(0, {"type": "package", "package": {
+        "name": PACKAGE, "version": "0.9.0", "type": "metapackage"}})
+    composer.manifest.write_text(json.dumps(manifest))
+    lock(composer, "0.9.0")
+
+    assert reported(feed, composer, ["<1.1.0", ">=1.0.0", "=1.0.0"]) == {
+        "<1.1.0": True, ">=1.0.0": False, "=1.0.0": False}
