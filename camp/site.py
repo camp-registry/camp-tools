@@ -2729,7 +2729,11 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
 
         def _vrow(r):
             version = r["version"].split(" ")[0]
-            v = version.lstrip("v")
+            # `plain` is the release as the code checks, the advisories and
+            # the picker's data know it; `v` is what the row shows, which
+            # for a pre-release ends in its label ("0.2.1 (beta 1)") and
+            # matches none of them.
+            plain = v = version.lstrip("v")
             pre = _maturity.label(r, entry["releases"])
             if pre:
                 v = f"{v} ({pre})"
@@ -2742,7 +2746,7 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
                         f'<span class="chk chk-bad">revoked</span>'
                         f'<span class="zl"></span>'
                         f'<span class="vm">Moodle {escape(rng)} · revoked</span></li>')
-            vcheck = checks_mod.for_version(check_doc, v)
+            vcheck = checks_mod.for_version(check_doc, plain)
             if vcheck:
                 text, status = checks_mod.chip(vcheck)
                 chk = f'<span class="chk chk-{status}">{escape(text)}</span>'
@@ -2758,13 +2762,13 @@ def _detail_page(entry: dict, listing: dict, base_url: str,
             # selection — a link cannot nest inside this button. Advisory
             # detail follows the same rule: affected rows carry a marker,
             # selecting the row surfaces the advisory link in the card.
-            affected = bool(advisories.affecting(component, v))
+            affected = bool(advisories.affecting(component, plain))
             advclass = " vrow-adv" if affected else ""
             adv_vm = " · security advisory" if affected else ""
             advtag = (' <span class="advtag">· advisory</span>'
                       if affected else "")
             return (f'<li class="vrow rel-row{advclass}">'
-                    f'<button type="button" class="vsel" data-ver="{escape(v)}" '
+                    f'<button type="button" class="vsel" data-ver="{escape(plain)}" '
                     f'aria-pressed="false">'
                     f'<span class="v">{escape(v)}</span>'
                     f'<span class="d">{when}</span>'

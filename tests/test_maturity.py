@@ -134,6 +134,45 @@ def test_site_defaults_to_newest_stable_with_optin(index_dir, entry_path, tmp_pa
     assert 'id="prerel"' not in (out / "plugin" / "mod_example.html").read_text()
 
 
+def test_a_pre_release_row_is_looked_up_by_its_release_string(index_dir, entry_path, tmp_path):
+    """The row shows "1.1.0 (beta 1)". The code check, the advisories and
+    the picker's data all know the release as 1.1.0, and the row asked each
+    of them about the label: no code check, no advisory marker, and a row
+    whose key matched no release, so selecting it did nothing."""
+    import re
+    from camp.site import generate as site_generate
+    _add_beta(entry_path)
+    checks = tmp_path / "checks"
+    checks.mkdir()
+    (checks / "mod_example.json").write_text(json.dumps({
+        "component": "mod_example", "checked": "2026-09-02",
+        "versions": {"1.1.0": {"tag": "v1.1.0-b1", "commit": "b" * 40,
+                               "phplint": True, "errors": 0, "warnings": 3}}}))
+    advisories = index_dir / "advisories"
+    advisories.mkdir(parents=True, exist_ok=True)
+    (advisories / "CAMP-2026-0001.yml").write_text(yaml.safe_dump({
+        "id": "CAMP-2026-0001", "component": "mod_example",
+        "title": "Open redirect in the beta", "severity": "low",
+        "affected-versions": "=1.1.0", "revoke": False,
+        "published": "2026-09-03T00:00:00Z", "description": "Only the beta."}))
+    out = tmp_path / "site"
+    site_generate(index_dir, "https://repo.test", out, checks_dir=checks)
+    html = (out / "plugin" / "mod_example.html").read_text()
+
+    rows = {re.search(r'<span class="v">([^<]*)</span>', row).group(1): row
+            for row in re.findall(r'<li class="vrow.*?</li>', html, re.S)}
+    assert set(rows) == {"1.0.0", "1.1.0 (beta 1)"}
+    beta = rows["1.1.0 (beta 1)"]
+    assert "0 errors · 3 warnings" in beta and "not yet checked" not in beta
+    assert "vrow-adv" in beta and "vrow-adv" not in rows["1.0.0"]
+    # the key the page's script compares with the picker's data
+    picker = json.loads(re.search(
+        r'<script id="rel-data" type="application/json">(.*?)</script>', html, re.S).group(1))
+    assert 'data-ver="1.1.0"' in beta
+    assert {re.search(r'data-ver="([^"]*)"', row).group(1) for row in rows.values()} == {
+        release["v"] for release in picker["releases"]}
+
+
 def test_backfill_maturity(index_dir, entry_path):
     from camp import supportedrange
     texts = {("a" * 40): "<?php\n$plugin->maturity = MATURITY_RC;\n",
