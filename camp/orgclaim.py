@@ -28,21 +28,33 @@ Manifest format::
       - github: someone
     security-contact: https://github.com/org/repo/security   # required
     labels: [fully-free]    # required default, schema vocabulary
-    overrides:              # optional, per-component (labels, maintainers)
+    overrides:              # optional, per-component; any of the three above
       local_example:
         labels: [external-account, paid-service]
     exclude: [local_other]  # optional, components the org does not claim
+
+``{source}`` in a security-contact (the default or an override) stands for
+each entry's own source URL, so one line can point every plugin at its own
+repository's private reporting form (camp-tools#108)::
+
+    security-contact: "{source}/security/advisories/new"
+
+The quotes are needed: YAML reads a bare leading brace as a mapping.
 """
 
 from __future__ import annotations
 
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import jsonschema
 import yaml
+
+from .validate import _schema
 
 USER_AGENT = "camp-tools"
 MANIFEST_REPO = "camp-claim"
@@ -55,6 +67,10 @@ LABEL_VOCABULARY = {
     "donation-supported", "commercial-support-available",
     "requires-core-patch",
 }
+
+# The entry fields a manifest owns, each with a default and an optional
+# per-component override.
+MANIFEST_FIELDS = ("labels", "maintainers", "security-contact")
 
 # The canonical key order claim PRs produce; rebuilt on write so org-claimed
 # entries match hand-claimed ones apart from the org-claim stamp.
@@ -101,6 +117,10 @@ def _fetch_manifest(org: str, manifest_repo: str) -> bytes:
         raise
 
 
+def _expand_contact(contact: str, source: str) -> str:
+    return contact.replace("{source}", source)
+
+
 def parse_manifest(raw: bytes) -> dict:
     """Validate manifest bytes; raises ManifestError with a specific message."""
     try:
@@ -117,9 +137,26 @@ def parse_manifest(raw: bytes) -> dict:
             raise ManifestError(
                 f"{where} maintainers must be a non-empty list of {{github: account}} items")
     check_maintainers(manifest.get("maintainers"), "default")
-    contact = manifest.get("security-contact")
-    if not isinstance(contact, str) or not contact.strip():
-        raise ManifestError("security-contact is required")
+    contact_schema = _schema("index-entry.schema.json")["properties"]["security-contact"]
+    def check_contact(contact, where):
+        if not isinstance(contact, str) or not contact.strip():
+            raise ManifestError(
+                f"{where} security-contact must be a non-empty string "
+                "(in quotes when it starts with {source})")
+        # Any repository URL shows whether the expanded value is valid; a bad
+        # one caught here costs this org its sweep, not every org's (the watch
+        # validates all touched entries together).
+        expanded = _expand_contact(contact, "https://github.com/org/repo")
+        unknown = re.search(r"\{[^{}]*\}|[{}]", expanded)
+        if unknown:
+            raise ManifestError(
+                f"{where} security-contact has an unknown placeholder "
+                f"{unknown.group()}; only {{source}} is supported")
+        if not jsonschema.Draft202012Validator(contact_schema).is_valid(expanded):
+            raise ManifestError(
+                f"{where} security-contact must be an email address or an "
+                f"http(s) URL, got {contact!r}")
+    check_contact(manifest.get("security-contact"), "default")
     def check_labels(labels, where):
         if (not isinstance(labels, list) or not labels or
                 not set(labels) <= LABEL_VOCABULARY):
@@ -133,10 +170,17 @@ def parse_manifest(raw: bytes) -> dict:
     for component, settings in overrides.items():
         if not isinstance(settings, dict):
             raise ManifestError(f"override for {component} must be a mapping")
+        unknown = sorted(str(k) for k in settings if k not in MANIFEST_FIELDS)
+        if unknown:
+            raise ManifestError(
+                f"override for {component} has unknown settings: "
+                f"{', '.join(unknown)} (supported: {', '.join(MANIFEST_FIELDS)})")
         if "labels" in settings:
             check_labels(settings["labels"], component)
         if "maintainers" in settings:
             check_maintainers(settings["maintainers"], component)
+        if "security-contact" in settings:
+            check_contact(settings["security-contact"], component)
     exclude = manifest.get("exclude") or []
     if not isinstance(exclude, list) or not all(isinstance(c, str) for c in exclude):
         raise ManifestError("exclude must be a list of component names")
@@ -185,7 +229,9 @@ def org_claim(index_dir: str | Path, org: str, manifest_repo: str = MANIFEST_REP
         override = overrides.get(component, {})
         desired = {
             "maintainers": [dict(m) for m in override.get("maintainers", manifest["maintainers"])],
-            "security-contact": manifest["security-contact"],
+            "security-contact": _expand_contact(
+                override.get("security-contact", manifest["security-contact"]),
+                entry["source"]),
             "labels": list(override.get("labels", manifest["labels"])),
         }
         if entry.get("tier", 0) >= 1:

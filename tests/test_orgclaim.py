@@ -110,6 +110,15 @@ def test_dry_run_writes_nothing(tmp_path):
     ("maintainers: []\n", "maintainers"),
     ("maintainers:\n- github: ''\n", "maintainers"),
     ("security-contact: ''\n", "security-contact"),
+    ("security-contact: none\n", "email address or an http"),
+    ("security-contact: '{repo}/security'\n", "unknown placeholder {repo}"),
+    ("security-contact: '{source}/{plugin}'\n", "unknown placeholder {plugin}"),
+    ("security-contact: '{source/security'\n", "unknown placeholder {"),
+    ("security-contact: '{source} /security'\n", "email address or an http"),
+    ("security-contact: {source}\n", "in quotes"),
+    ("overrides:\n  x:\n    security-contact: '{repo}'\n", "x security-contact"),
+    ("overrides:\n  x:\n    security-contact: null\n", "x security-contact"),
+    ("overrides:\n  x:\n    label: [fully-free]\n", "unknown settings: label"),
     ("labels: [made-up-label]\n", "labels"),
     ("overrides:\n  x:\n    labels: [nope]\n", "labels"),
     ("overrides:\n  x:\n    maintainers: []\n", "x maintainers"),
@@ -215,3 +224,34 @@ def test_maintainers_override_per_component(tmp_path):
     assert org_claim(tmp_path, "catalyst", fetch=fetch).updated == []
     assert yaml.safe_load((tmp_path / "plugins/format/format_shared.yml").read_text(
         ))["maintainers"][1]["github"] == "outsider"
+
+
+def test_source_placeholder_and_contact_override(tmp_path):
+    """camp-tools#108: {source} gives each entry its own repository's form; an
+    override keeps a working contact on one that has none (an archived repo)."""
+    from camp.validate import validate_entry
+    doc = yaml.safe_load(MANIFEST)
+    doc["security-contact"] = "{source}/security/advisories/new"
+    doc["overrides"]["local_archived"] = {"security-contact": "security@example.org"}
+    fetch = lambda org, repo: yaml.safe_dump(doc).encode()
+    one = _write_entry(tmp_path, "tool_one")
+    two = _write_entry(tmp_path, "tool_two")
+    archived = _write_entry(tmp_path, "local_archived")
+    org_claim(tmp_path, "catalyst", fetch=fetch)
+    contact = lambda path: yaml.safe_load(path.read_text())["security-contact"]
+    assert contact(one) == ("https://github.com/catalyst/moodle-tool_one"
+                            "/security/advisories/new")
+    assert contact(two) == ("https://github.com/catalyst/moodle-tool_two"
+                            "/security/advisories/new")
+    assert contact(archived) == "security@example.org"
+    for path in (one, two, archived):
+        assert validate_entry(path) == []
+    # The expanded value is what a re-sweep compares, so nothing is rewritten.
+    assert org_claim(tmp_path, "catalyst", fetch=fetch).updated == []
+    # A repoint within the org moves the contact with it.
+    entry = yaml.safe_load(one.read_text())
+    entry["source"] = "https://github.com/catalyst/moodle-tool_renamed"
+    one.write_text(yaml.safe_dump(entry, sort_keys=False))
+    assert org_claim(tmp_path, "catalyst", fetch=fetch).updated == ["tool_one"]
+    assert contact(one) == ("https://github.com/catalyst/moodle-tool_renamed"
+                            "/security/advisories/new")
